@@ -32,6 +32,7 @@ const ROUTES = [
   { method: 'GET', path: '/metrics', access: 'public', handler: handleMetrics },
   { method: 'GET', path: '/api/version', access: 'public', handler: handleVersion },
 
+  { method: 'GET', path: '/api/clients', access: 'write', handler: require('./handlers/clients').handleClients },
   { method: 'GET', path: '/api/stats', access: 'read', handler: handleStats },
   { method: 'GET', path: '/api/projects', access: 'read', handler: handleProjects },
   { method: 'GET', path: '/api/gates', access: 'read', handler: handleGates },

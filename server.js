@@ -63,7 +63,10 @@ const server = http.createServer(async (req, res) => {
     // POST endpoints — require Bearer token when server.authToken is configured
     if (req.method === 'POST' && !requireAuth(req, res)) return;
 
-    if (route) return await route.handler(req, res, url);
+    if (route) {
+      if (req.method === 'POST') require('./api/handlers/clients').observe(req, res, p);
+      return await route.handler(req, res, url);
+    }
     error(res, 'Not found', 404);
   } catch (err) {
     error(res, err.message || 'Internal server error', 500);

@@ -125,6 +125,15 @@ async function requestJson(method, requestPath, body, options = {}) {
   }
 
   const headers = buildHeaders(config, options.headers || {});
+  if (config.version === 'thin-client' && !options.baseUrl) {
+    try {
+      const manager = require('./client-manager');
+      Object.assign(headers, manager.headers(getExperienceDir(homeDir), requestPath));
+      if (headers['X-EE-Client-Id'] && requestPath === '/api/intercept') {
+        headers['X-EE-Client-Event'] = body?.hookEvent === 'UserPromptSubmit' ? 'prompt' : 'pre';
+      }
+    } catch { /* An old or incomplete install still serves hooks. */ }
+  }
   // Force the connection closed after each hook request. undici (global fetch)
   // pools keep-alive sockets; a socket still tearing down when a hook calls
   // process.exit() trips a libuv assertion on Windows

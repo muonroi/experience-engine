@@ -258,6 +258,7 @@ THIN_CLIENT_FILES=(
   stop-extractor.js
   posttool-batch-hook.js
   remote-client.js
+  client-manager.js
   extract-compact.js
   exp-client-drain.js
   health-check.sh
@@ -360,6 +361,12 @@ fi
 #                        holdout arm from the last experiment marker
 THIN_SAFE_SRC=(
   config.js
+  sync-utils.js
+  utils.js
+  query-builder.js
+  context.js
+  logger.js
+  memory-import.js
   risk-triggers.js
   pretool-risk.js
   tool-outcome.js
@@ -464,6 +471,17 @@ fs.renameSync(tmp, target);
   "$INSTALLED_AT" \
   "$INSTALL_COMMIT" \
   "$INSTALL_COMMIT_DATE"
+
+# Match the npm managed manifest, including the sync tools.
+if [ -f "$ROOT_DIR/bin/init.js" ] && [ -f "$ROOT_DIR/package.json" ]; then
+  mkdir -p "$INSTALL_DIR/tools"
+  cp "$SRC_DIR/tools/bulk-extract.js" "$SRC_DIR/tools/import-memory.js" "$INSTALL_DIR/tools/"
+  node - "$ROOT_DIR" "$INSTALL_DIR" <<'MANAGED'
+const [root, dir] = process.argv.slice(2);
+const init = require(root + '/bin/init.js');
+require(root + '/.experience/client-manager').register(dir, require(root + '/package.json').version, {}, init);
+MANAGED
+fi
 
 # Re-apply agent hook registration in 'existing-only' mode so upgrades pick up
 # new hook entries (e.g., Claude UserPromptSubmit, needed to work around

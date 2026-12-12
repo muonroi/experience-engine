@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-13
+
+### Managed clients
+- Added optional background npm updates for remote clients, integrity checks, local change detection and rollback.
+- Added full-token client inventory, terminal view and offline HTML reports.
+- Included hook registration, source metadata and the agent guide in the npm package.
+- Added hook outcome evidence and project retrieval diagnostics without changing display thresholds.
+
 ### Breaking
 - `node server.js` without `server.authToken` now listens on `127.0.0.1` only. A
   token-less server that remote clients reach directly must set `server.host`

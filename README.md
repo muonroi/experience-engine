@@ -67,6 +67,67 @@ This is the cross-platform equivalent of `bash upgrade.sh --sync-only` and honor
 thin-client `config.json` (it POSTs to the configured remote brain). Run it on a schedule
 (cron / Task Scheduler) to keep the brain current.
 
+### Managed thin clients (0.9.0)
+
+Each remote machine needs one bootstrap from the managed installer. For an existing
+thin client on Node.js 22 or newer, run the following from a trusted terminal.
+Choose a short, non-sensitive alias for each installation.
+
+```sh
+npx --yes @muonroi/experience-engine@latest init --remote --yes --auto-update --client-name dev-mac
+npx --yes @muonroi/experience-engine@latest client status
+```
+
+For a fresh machine, omit `--remote --yes`, decline local Docker startup and enter
+the hosted brain URL and credentials locally when prompted. Start a new agent session.
+A reinstall keeps the device ID and update setting. This command installs a thin
+runtime and prunes full-brain modules. Never use it on the brain server.
+For clients installed before 0.9 that lack hook registration, check that the agent
+has the EE hooks configured. An existing installation refreshes previously registered agents. To repair a
+missing registration, add an explicit subset such as `--agents codex,claude`.
+
+Automatic background checks are opt-in. The first eligible remote hook or recall
+after 24 hours starts a detached check against the public npm registry. Idle
+machines wait for activity. The worker accepts newer stable releases within
+the same major version, checks npm SHA-512 integrity before offline installation,
+disables lifecycle scripts, checks the file manifest, and smoke-tests the runtime.
+It requires npm alongside Node. Local edits stop replacement. A failed activation
+restores the previous files and pauses updates. A failed network check leaves the
+running client intact. Major upgrades, new agent wiring and file removals require
+manual initialization. An interrupted activation is recovered on the next updater run.
+Run one of the following commands to manage the current machine.
+
+```sh
+npx --yes @muonroi/experience-engine@latest client update
+npx --yes @muonroi/experience-engine@latest client rollback
+npx --yes @muonroi/experience-engine@latest client disable
+npx --yes @muonroi/experience-engine@latest client enable
+```
+
+Rollback is available after a managed update. Backups under
+`~/.experience/client-rollback-*` contain managed files and their manifest.
+The updater leaves credentials, learned data, agent settings and the global CLI alone.
+
+#### Client dashboard
+
+```sh
+npx --yes @muonroi/experience-engine@latest clients
+npx --yes @muonroi/experience-engine@latest clients --html clients.html
+npx --yes @muonroi/experience-engine@latest clients --json
+```
+
+The CLI uses the configured brain and its full token. The authenticated
+`GET /api/clients` endpoint requires an upgraded server with full-token
+authentication. HTML output is a private, offline snapshot. Use a new filename
+for each export. Compare client versions against the running CLI, preferably
+`@latest`. Each managed client reports a random installation ID, chosen alias,
+version, auto-update setting and last update result on existing requests.
+A server records successful deliveries, retaining up to 500 clients for 90 days.
+The inventory omits addresses, commands, raw tool content, hostnames and secrets.
+A dash means no observed delivery. A cached, idle or filtered hook can be silent.
+Legacy clients are invisible until bootstrapped. Treat device metadata as
+self-reported diagnostics, never as proof of identity.
+
 ### Stay current — `check-update` / `update`
 
 Check whether a newer release is on npm, and update in place:

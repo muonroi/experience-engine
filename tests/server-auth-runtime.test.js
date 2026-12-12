@@ -115,13 +115,20 @@ function makeJsonResponse() {
 test('protected GET endpoints require auth when token is configured', async () => {
   const token = 'test-server-token';
   const runtime = await startServer({
-    server: { authToken: token },
+    server: { authToken: token, readAuthToken: 'fixture-read' },
     serverAuthToken: token,
   });
 
   try {
     const healthRes = await fetch(`${runtime.baseUrl}/health`);
     assert.equal(healthRes.status, 200);
+
+    const fleet = runtime.baseUrl + '/api/clients';
+    assert.equal((await fetch(fleet)).status, 401);
+    assert.equal((await fetch(fleet, { headers: { Authorization: 'Bearer fixture-read' } })).status, 401);
+    const clients = await fetch(fleet, { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal(clients.status, 200);
+    assert.deepEqual(await clients.json(), { clients: [] });
 
     const statsUnauthorized = await fetch(`${runtime.baseUrl}/api/stats`);
     assert.equal(statsUnauthorized.status, 401);

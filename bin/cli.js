@@ -34,6 +34,8 @@ Commands:
   sync-install        Sync packaged runtime files into ~/.experience
   server              Start the Experience Engine API server
   health              Run the installed ~/.experience health check
+  clients             Show fleet status (--html FILE or --json)
+  client              Manage this thin client (status, enable, disable, update, rollback)
   check-update        Compare installed version to the npm registry latest
   update              Update to the latest release (git → upgrade.sh; npm → npm
                       i -g @latest + refresh ~/.experience). --force re-runs even
@@ -45,6 +47,9 @@ Commands:
 function resolveCommand(command, args = []) {
   const root = packageRoot();
   switch (command) {
+    case 'clients':
+    case 'client':
+      return { cmd: process.execPath, args: [path.join(root, 'bin/clients.js'), command, ...args] };
     case 'init':
       return { cmd: process.execPath, args: [path.join(root, 'bin', 'init.js'), ...args] };
     case 'sync':

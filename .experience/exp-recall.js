@@ -119,6 +119,9 @@ async function recall(query, opts = {}, homeDir = os.homedir()) {
   const { baseUrl, authToken } = resolveServerConfig(homeDir);
   const headers = { 'Content-Type': 'application/json' };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  try {
+    Object.assign(headers, require('./client-manager').headers(path.join(homeDir, '.experience'), '/api/recall'));
+  } catch { /* Compatibility with older standalone installs. */ }
   const body = { query, cwd: opts.cwd || process.cwd() };
   if (opts.project) body.project_slug = opts.project;
   if (opts.fast) body.fast = true;

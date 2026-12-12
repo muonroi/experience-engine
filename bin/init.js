@@ -37,6 +37,7 @@ const THIN_CLIENT_FILES = [
   'stop-extractor.js',
   'posttool-batch-hook.js',
   'remote-client.js',
+  'client-manager.js',
   'extract-compact.js',
   'exp-client-drain.js',
   'health-check.sh',
@@ -54,6 +55,7 @@ const THIN_CLIENT_FILES = [
 
 const THIN_SAFE_SRC = [
   'config.js',
+  'sync-utils.js',
   'risk-triggers.js',
   'pretool-risk.js',
   'tool-outcome.js',
@@ -141,6 +143,9 @@ Options:
   --agents CSV         Subset of: claude,gemini,codex,opencode,antigravity
   --local              Force local mode (${DEFAULT_LOCAL_URL})
   --remote             Force remote mode (requires --server)
+  --auto-update        Check npm daily in the background on remote hook activity
+  --no-auto-update     Turn off background updates
+  --client-name NAME   Optional dashboard alias (1-32 letters, digits, . _ or -)
   --clean              Backup and remove old local brain state
   --yes, -y            Non-interactive; never prompt, never run Docker
   --help, -h           Show this help
@@ -155,6 +160,7 @@ function parseArgs(argv) {
     orgPatterns: process.env.EXP_ORG_PATTERNS || '',
     hookTimeout: '',
     agents: '',
+    autoUpdate: undefined, clientName: '',
     forceLocal: false,
     forceRemote: false,
     clean: false,
@@ -171,6 +177,12 @@ function parseArgs(argv) {
       case '--org-patterns': opts.orgPatterns = argv[++i] || ''; break;
       case '--hook-timeout': opts.hookTimeout = argv[++i] || ''; break;
       case '--agents': opts.agents = argv[++i] || ''; break;
+      case '--auto-update': opts.autoUpdate = true; break;
+      case '--no-auto-update': opts.autoUpdate = false; break;
+      case '--client-name':
+        opts.clientName = argv[++i] || '';
+        if (!/^[A-Za-z0-9._-]{1,32}$/.test(opts.clientName)) throw new Error('Invalid --client-name');
+        break;
       case '--local': opts.forceLocal = true; break;
       case '--remote': opts.forceRemote = true; break;
       case '--clean': opts.clean = true; break;
@@ -417,7 +429,7 @@ function buildConfig(opts, serverUrl, existingConfig) {
 
 function writeConfigAtomic(file, cfg) {
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
 }
 
@@ -508,6 +520,10 @@ async function run(argv, io) {
   }
   log(`  Mode: ${resolved.mode} → ${resolved.serverUrl}`);
 
+  if (opts.autoUpdate && (resolved.mode !== 'remote' || fs.existsSync(path.join(installDir, 'experience-core.js')))) {
+    io.stderr.write('Auto-update requires a remote thin client. Full servers must be upgraded separately.\n');
+    return 1;
+  }
   // Install runtime.
   fs.mkdirSync(installDir, { recursive: true });
   fs.mkdirSync(path.join(installDir, 'tmp'), { recursive: true });
@@ -533,6 +549,10 @@ async function run(argv, io) {
 
   const cfg = buildConfig(opts, resolved.serverUrl, existingConfig);
   writeConfigAtomic(configPath, cfg);
+  if (resolved.mode === 'remote') {
+    const manager = require('../.experience/client-manager');
+    manager.register(installDir, require('../package.json').version, opts, module.exports);
+  }
   log('  ✓ Wrote config.json');
 
   installPosixShellHelpers(installDir, home, log);
@@ -540,7 +560,8 @@ async function run(argv, io) {
   log('  Wiring agent hooks …');
   // Fresh install → 'full' so we wire detected agents; re-run → 'existing-only'
   // so we never auto-wire an agent the user removed.
-  registerHooks(installDir, opts, freshInstall ? 'full' : 'existing-only', log);
+  const explicit = opts.agents.split(',').some(name => name.trim());
+  registerHooks(installDir, opts, freshInstall || explicit ? 'full' : 'existing-only', log);
 
   const inj = injectAgentInstructions({ home, log });
   if (inj.injected > 0) log(`  ✓ Refreshed agent instructions in ${inj.injected} file(s)`);
