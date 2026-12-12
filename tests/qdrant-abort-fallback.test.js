@@ -99,3 +99,11 @@ test('Qdrant unreachable still falls back to FileStore', async () => {
   assert.ok(out.length > 0, 'FileStore resilience path must survive');
   assert.equal(out[0].id, 'p1', 'nearest vector first');
 });
+
+test('a remote-only project probe must never measure the FileStore fallback', async () => {
+  writeConfig('http://127.0.0.1:1');
+  writeCollection('experience-behavioral');
+  const { searchCollection } = loadQdrant();
+  await assert.rejects(searchCollection('experience-behavioral', [1, 0, 0, 0, 0], 5,
+    undefined, undefined, { remoteOnly: true }));
+});

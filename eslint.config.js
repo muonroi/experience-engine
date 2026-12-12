@@ -70,6 +70,7 @@ module.exports = [
     rules: { 'no-empty': ['error', { allowEmptyCatch: true }] },
   },
   {
-    ignores: ['node_modules/', 'coverage/'],
+    // Python experiment environments bundle third-party JavaScript.
+    ignores: ['node_modules/', 'coverage/', '.quick-codex-flow/sessions/*/{docs-qkv,public-ee}/venv/'],
   },
 ];

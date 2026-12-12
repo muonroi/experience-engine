@@ -491,3 +491,164 @@ test('a Mac Bash hook passes its resolved checkout to the action gate', async ()
     assert.deepEqual((await run('node --test tests/app.test.js')).surfacedIds.map(p => p.id), [ID(710)]);
   } finally { _qdrant.searchCollection = savedSearch; }
 });
+
+test('passive tool telemetry records a join key for empty results without changing the public payload', async () => {
+  const activity = require(path.join(SRC, 'activity.js'));
+  const oldLog = activity.activityLog;
+  const oldSearch = _qdrant.searchCollection;
+  const rows = [];
+  try {
+    resetState({});
+    activity.activityLog = r => { if (r.stage === 'search_done') rows.push(r); };
+    _qdrant.searchCollection = async () => [];
+    const input = { command: 'npm run build' };
+    const options = { toolUseId: 'call-123', runtime: 'codex', hookEvent: 'PreToolUse' };
+    const run = opts => core.interceptWithMeta('Bash', input, undefined, TS_META('s1'), opts);
+    const baseline = await run({});
+    assert.deepEqual(await run(options), baseline);
+    assert.equal(rows[0].toolUseId, undefined);
+    assert.equal(rows[1].toolUseId, 'call-123');
+    assert.equal(rows[1].hookEvent, 'PreToolUse');
+    assert.equal(rows[1].runtime, 'codex');
+    await core.interceptWithMeta('Bash',input,undefined,
+      { ...TS_META('s1'),sourceKind:'codex-hook',sourceRuntime:'codex-windows' }, {toolUseId:'toolu_abcdefgh'});
+    assert.equal(rows.at(-1).runtime,'claude-code');
+    assert.equal(rows.at(-1).sourceRuntime,'codex-windows');
+    assert.equal(rows.at(-1).runtimeEvidence,'legacy_tool_id');
+    assert.match(rows[1].callScope, /^[0-9a-f]{32}$/);
+    assert.equal(rows[1].inputHash, require(path.join(SRC, 'tool-outcome.js')).inputHash('Bash', input));
+    await run({ ...options, recallMode: true });
+    assert.equal(rows.at(-1).toolUseId, undefined);
+  } finally {
+    activity.activityLog = oldLog;
+    _qdrant.searchCollection = oldSearch;
+  }
+});
+
+test('opt-in pretool sample sees valid low-score points, never changes output or records extra hits', async () => {
+  const activity = require(path.join(SRC, 'activity.js'));
+  const oldLog = activity.activityLog, oldSearch = _qdrant.searchCollection;
+  const old = process.env.EXPERIENCE_PRETOOL_SAMPLE;
+  const rows = [];
+  const candidate = (id, score, extra = {}) => point(ID(id), score, {
+    tier: 1, confidence: 0.95, scope: { lang: 'JavaScript', project_slug: 'golden-app' },
+    _projectSlug: 'golden-app', solution: 'private fixture ' + id, ...extra,
+  });
+  try {
+    activity.activityLog = r => { if (r.stage === 'search_done') rows.push(r); };
+    _qdrant.searchCollection = async name => name !== 'experience-behavioral' ? [] : [
+      candidate(801, 0.95), candidate(802, 0.01), candidate(803, 0.02, { superseded: true }),
+      candidate(804, 0.03, { irrelevantCount: 3 }), candidate(805, 0.04, { _projectSlug: 'elsewhere' }),
+      candidate(806, 0.05, { confidence: 0.01, surfaceCount: 8, ignoreCount: 1 }), candidate(807, 0.06, { ignoreCount: 21 }),
+      candidate(808, 0.07, { scope: { lang: 'JavaScript', project_slug: 'golden-app', project_exclude: ['golden-app'] } }),
+    ];
+    const run = async (opts = {}, meta = {}, command = 'node --test') => {
+      resetState({});
+      calls = { recordSurface: [], incrementIgnoreCount: [], brainFilter: 0 };
+      const result = await core.interceptWithMeta('Bash', { command }, undefined,
+        { ...TS_META('sample-session'), lang: 'JavaScript', ...meta }, { toolUseId: 'test-001', ...opts });
+      return { result, calls: clone(calls) };
+    };
+    delete process.env.EXPERIENCE_PRETOOL_SAMPLE;
+    const baseline = await run();
+    assert.equal(rows.at(-1).preToolSample, undefined);
+    process.env.EXPERIENCE_PRETOOL_SAMPLE = 'v1';
+    assert.deepEqual(await run(), baseline);
+    const sample = rows.at(-1).preToolSample;
+    assert.deepEqual(sample.candidates.map(c => c.cosine).sort(), [0.01, 0.95]);
+    assert.equal(sample.first, sample.candidates.find(c => c.cosine === 0.95).ref);
+    assert.equal(sample.counts.localCommand, 0);
+    assert.equal(sample.counts.conflictingProject, 1);
+    assert.equal(sample.counts.superseded, 1);
+    assert.equal(baseline.calls.recordSurface.length, 1);
+    assert.doesNotMatch(JSON.stringify(sample), /private|fixture|golden-app|0000080|node --test/);
+    await run({ recallMode: true });
+    assert.equal(rows.at(-1).preToolSample, undefined);
+    await run({}, { project_slug: null });
+    assert.equal(rows.at(-1).preToolSample, undefined);
+    await run({ toolUseId: null });
+    assert.equal(rows.at(-1).preToolSample, undefined);
+    const local = await run({}, {}, 'npm test');
+    const recovered = rows.at(-1).preToolSample;
+    assert.ok(recovered.counts.localCommand >= 2);
+    assert.equal(recovered.counts.conflictingProject, 0);
+    assert.equal(recovered.counts.superseded, 1);
+    assert.deepEqual(recovered.candidates.map(c => c.ref).sort(), sample.candidates.map(c => c.ref).sort());
+    assert.equal(recovered.first, sample.first);
+    assert.equal(local.calls.recordSurface.length, 1);
+    const prior = rows.length;    await run({}, {}, 'python -m pytest');    assert.equal(rows.length, prior + 1);
+    assert.equal(rows.at(-1).preToolSample.counts.localCommand, 0);
+    assert.deepEqual(rows.at(-1).preToolSample.candidates, []);
+    delete process.env.EXPERIENCE_PRETOOL_SAMPLE;
+    assert.deepEqual(await run({}, {}, 'npm test'), local);
+  } finally {
+    if (old === undefined) delete process.env.EXPERIENCE_PRETOOL_SAMPLE;
+    else process.env.EXPERIENCE_PRETOOL_SAMPLE = old;
+    _qdrant.searchCollection = oldSearch;
+    activity.activityLog = oldLog;
+  }
+});
+
+test('project probe counts only additional same-project points and never serves them', async () => {
+  const activity = require(path.join(SRC, 'activity.js'));
+  const oldLog = activity.activityLog, oldSearch = _qdrant.searchCollection;
+  const flags = ['EXPERIENCE_PRETOOL_SAMPLE', 'EXPERIENCE_PROJECT_SHADOW'];
+  const saved = flags.map(key => process.env[key]);
+  const rows = [], probes = [];
+  const candidate = (id, project = 'golden-app', score = 0.95) => {
+    const pt = point(ID(id), score, { tier: 1, confidence: 0.95, scope: { lang: 'JavaScript', project_slug: 'golden-app' },
+      _projectSlug: project, solution: 'private fixture ' + id });
+    pt.payload.scope_project_slug = 'golden-app';
+    return pt;
+  };
+  let mode = 'ok';
+  try {
+    activity.activityLog = r => { if (r.stage === 'search_done') rows.push(r); };
+    _qdrant.searchCollection = async (name, vector, k, signal, filter, opts) => {
+      if (!opts?.remoteOnly) return name === 'experience-behavioral' ? [candidate(901)] : [];
+      probes.push({ signal, filter, k, name });
+      if (mode === 'error') throw new Error('unavailable');
+      if (mode === 'timeout') return new Promise(() => {});
+      if (name !== 'experience-behavioral') return [];
+      return [candidate(901), ...Array.from({ length: 7 }, (_, i) => candidate(902 + i, 'other')),
+        candidate(909), candidate(910, 'golden-app', 0.01)];
+    };
+    const run = async (opts = {}) => {
+      resetState({});
+      calls = { recordSurface: [], incrementIgnoreCount: [], brainFilter: 0 };
+      const result = await core.interceptWithMeta('Bash', { command: 'node --test' }, undefined,
+        { ...TS_META('sample-session'), lang: 'JavaScript' }, { toolUseId: 'test-001', ...opts });
+      return { result, calls: clone(calls) };
+    };
+    process.env[flags[0]] = 'v1';
+    delete process.env[flags[1]];
+    const baseline = await run();
+    assert.equal(probes.length, 0);
+    process.env[flags[1]] = 'v1';
+    assert.deepEqual(await run(), baseline);
+    assert.equal(probes.length, 2);
+    for (const probe of probes) {
+      assert.equal(probe.k, 32);
+      assert.deepEqual(probe.filter.must.at(-1), { key: 'scope_project_slug', match: { value: 'golden-app' } });
+    }
+    const shadow = rows.at(-1).projectShadow;
+    assert.equal(shadow.status, 'ok');
+    assert.deepEqual(shadow.depths.map(d => [d.k, d.retrieved, d.eligible, d.added, d.addedAboveFloor]),
+      [[8, 1, 1, 0, 0], [16, 3, 3, 2, 1], [32, 3, 3, 2, 1]]);
+    assert.doesNotMatch(JSON.stringify(shadow), /private|golden-app|fixture/);
+    await run({ hookEvent: 'PostToolUse' });
+    await run({ toolUseId: '' });
+    assert.equal(probes.length, 2);
+    mode = 'error';
+    assert.deepEqual(await run(), baseline);
+    assert.equal(rows.at(-1).projectShadow.status, 'unavailable');
+    mode = 'timeout';
+    assert.deepEqual(await run(), baseline);
+    assert.equal(rows.at(-1).projectShadow.status, 'timeout');
+    assert.ok(probes.at(-1).signal.aborted);
+  } finally {
+    activity.activityLog = oldLog;
+    _qdrant.searchCollection = oldSearch;
+    flags.forEach((key, i) => { if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i]; });
+  }
+});

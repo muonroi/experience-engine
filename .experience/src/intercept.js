@@ -160,11 +160,62 @@ function filterPromptHookPoints(points, toolName, sourceMeta) {
   return { kept, removed };
 }
 
+// buildQuery intentionally compresses commands to generic intents. Recover
+// only an entire direct invocation, never a substring in another command.
+function localCommandMatches(command, lang) {
+  if (typeof command !== 'string' || /[\r\n]/.test(command)) return false;
+  const cmd = command.trim().replace(/[ \t]+/g, ' ');
+  if (lang === 'python') return /^(?:python3? -m )?pytest(?: -q)?$/.test(cmd);
+  if (lang !== 'javascript' && lang !== 'typescript') return false;
+  return /^(?:(?:npm|pnpm|yarn) (?:run )?(?:test|build|lint|typecheck)|npm ci|npx (?:vitest(?: run)?|jest))$/.test(cmd);
+}
+
+// Remote checkout paths cannot be realpath'd on the brain. Accept only
+// lexical descendants of the corroborated cwd, with no traversal or expansion.
+function localFileTarget(file, cwd) {
+  if (!file || !_utils.isAbsolutePath(cwd) || /(?:^|\/)\.\.(?:\/|$)|[~$\x00]/.test(file)) return false;
+  if (_utils.isAbsolutePath(file)) return file.startsWith(cwd + '/');
+  return !file.includes(':');
+}
+
 function assessHintUsage(surface, toolName, toolInput, runtimeMeta = {}) {
+  // Older post-tool surfaces may carry the project only in scope. Use
+  // the same identity as the pre-tool gate for file actions.
+  const fileAction = /^(?:Edit|Write|MultiEdit)$/.test(toolName);
+  const scopedProject = surface?.scope?.project_slug || surface?.scope?.projectSlug;
+  if (fileAction && !surface?.projectSlug && _utils.isCanonicalProjectSlug(scopedProject)) {
+    surface = { ...surface, projectSlug: scopedProject };
+  }
+  const original = assessAction(surface, toolName, toolInput, runtimeMeta);
+  if (original.reason !== 'wrong_repo' && original.reason !== 'wrong_task') return original;
+  const slug = runtimeMeta.project_slug;
+  if (!_utils.isCanonicalProjectSlug(slug) || !runtimeMeta.cwd) return original;
+  const project = slug.trim().toLowerCase();
+  const cwd = runtimeMeta.cwd.replace(/\\/g, '/').replace(/\/+$/, '');
+  const cwdProject = _utils.extractCanonicalProjectSlug(cwd);
+  if (!_utils.isAbsolutePath(cwd) || (cwdProject && cwdProject !== project) ||
+      cwd.split('/').pop().toLowerCase() !== project || !surface?.scope?.lang ||
+      (surface.projectSlug || surface.scope.project_slug || surface.scope.projectSlug) !== project) return original;
+  const lang = _utils.normalizeTechLabel(surface.scope.lang);
+  if (original.reason === 'wrong_task' && original.actionProject === project &&
+      /^(?:Bash|Shell)$/.test(toolName) && !_utils.extractProjectPath(toolInput) &&
+      localCommandMatches(toolInput?.command || toolInput?.cmd, lang)) {
+    return { ...original, eligible: true, reason: 'localCommand' };
+  }
+  if (original.reason !== 'wrong_repo' || !fileAction ||
+      _utils.isCanonicalProjectSlug(original.actionProject) || toolInput?.command || toolInput?.cmd ||
+      !localFileTarget(_utils.extractProjectPath(toolInput), cwd)) return original;
+  const local = assessAction(surface, toolName, toolInput, runtimeMeta, project);
+  if (!local.touched) return local;
+  if (local.reason !== 'language_match') return original;
+  return { ...local, touched: false, eligible: true, reason: 'localFile' };
+}
+
+function assessAction(surface, toolName, toolInput, runtimeMeta, resolvedProject = null) {
   const cwdPath = runtimeMeta.cwd || process.cwd() || '';
   const explicitPath = _utils.extractProjectPath(toolInput || {});
   const actionPath = explicitPath || cwdPath || '';
-  let actionProject = _utils.extractProjectSlug(actionPath || '') || _utils.extractProjectSlug(cwdPath || '');
+  let actionProject = resolvedProject || _utils.extractProjectSlug(actionPath || '') || _utils.extractProjectSlug(cwdPath || '');
   // A cwd such as /Users/me/Personal/Core/app can yield the unresolved
   // sentinel "users/me". Use the client's repo name only when corroborated
   // by the cwd and no explicit target or change of checkout takes priority.
@@ -245,7 +296,15 @@ function filterByActionRelevance(points, collectionName, toolName, toolInput, ru
       collection: collectionName,
     };
     const verdict = assessHintUsage(surface, toolName, toolInput, runtimeMeta);
-    if (verdict.touched) kept.push(point);
+    if (verdict.eligible) {
+      const tags = [exp.scope?.project_slug, exp.scope?.projectSlug, exp._projectSlug, point.payload?.scope_project_slug];
+      if (tags.some(tag => tag != null && tag !== verdict.actionProject)) {
+        removed.push({ id: point?.id, reason: 'wrong_repo' });
+        continue;
+      }
+      runtimeMeta.onRecovered?.(verdict.reason);
+    }
+    if (verdict.touched || verdict.eligible) kept.push(point);
     else removed.push({ id: point?.id, reason: verdict.reason });
   }
   return { kept, removed };
@@ -309,6 +368,11 @@ async function reconcilePendingHints(surfacedPoints, toolName, toolInput, meta =
     }
 
     const assessment = assessHintUsage(pending, toolName, toolInput, meta);
+    // Eligibility proves neither use nor rejection. Leave the TTL intact.
+    if (assessment.eligible) {
+      results.pending.push({ collection: pending.collection, id: pending.id, count: pending.noTouchCount, reason: assessment.reason });
+      continue;
+    }
     if (assessment.touched) {
       await _qdrant.updatePointPayload(
         pending.collection, pending.id,

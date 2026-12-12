@@ -41,7 +41,7 @@ Output: Updated experience-core.js deployed on VPS.
 
 <context>
 Target: VPS at 100.79.164.25
-SSH: ssh -i C:/Users/phila/.ssh/muonroi_vps_rsa phila@100.79.164.25
+SSH: ssh -i ~/.ssh/muonroi_vps_rsa phila@100.79.164.25
 Runtime file: ~/.experience/experience-core.js
 Repo file: /home/phila/experience-engine/.experience/experience-core.js
 Service: systemctl --user restart experience-engine.service
@@ -140,7 +140,7 @@ cp ~/.experience/experience-core.js /home/phila/experience-engine/.experience/ex
 ```
   </action>
   <verify>
-    <automated>ssh -i C:/Users/phila/.ssh/muonroi_vps_rsa phila@100.79.164.25 "grep -c 'No project slug on entry' ~/.experience/experience-core.js && grep -c 'errorCount < 2' ~/.experience/experience-core.js"</automated>
+    <automated>ssh -i ~/.ssh/muonroi_vps_rsa phila@100.79.164.25 "grep -c 'No project slug on entry' ~/.experience/experience-core.js && grep -c 'errorCount < 2' ~/.experience/experience-core.js"</automated>
   </verify>
   <done>Both grep commands return 1, confirming the two changes are present in the file.</done>
 </task>
@@ -188,7 +188,7 @@ systemctl --user status experience-engine.service --no-pager
 Verify the service is running (active).
   </action>
   <verify>
-    <automated>ssh -i C:/Users/phila/.ssh/muonroi_vps_rsa phila@100.79.164.25 "grep 'clusterByCosine(remainingT2, 0.70)' ~/.experience/experience-core.js && grep 'cluster.length < 2' ~/.experience/experience-core.js && systemctl --user is-active experience-engine.service"</automated>
+    <automated>ssh -i ~/.ssh/muonroi_vps_rsa phila@100.79.164.25 "grep 'clusterByCosine(remainingT2, 0.70)' ~/.experience/experience-core.js && grep 'cluster.length < 2' ~/.experience/experience-core.js && systemctl --user is-active experience-engine.service"</automated>
   </verify>
   <done>Cosine threshold is 0.70, min cluster size is 2, and experience-engine service is active.</done>
 </task>

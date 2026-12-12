@@ -1,0 +1,83 @@
+{
+  "nebius": {
+    "dataset": "nebius/SWE-rebench-openhands-trajectories",
+    "revision": "35455389ab51bf5e2306bfd436ef72d0f98bf882",
+    "license": "cc-by-4.0",
+    "files": [
+      {
+        "path": "trajectories.parquet",
+        "sha256": "14048dd1fcd22ce094b6e85f8a38f223a9ef1327031aaaad052804870212efa1",
+        "size": 2079503354
+      }
+    ]
+  },
+  "nvidia": {
+    "dataset": "nvidia/Open-SWE-Traces",
+    "revision": "ff9795fd83e47a856aacbbe8c3775ba5ec3100c8",
+    "license": "cc-by-4.0",
+    "files": [
+      {
+        "path": "data/claudecode/qwen38_27b/swe-rebench-v2/train-00000-of-00008.parquet",
+        "sha256": "8d336197d07f024c56ccdf76c4edf2711ea681bdfa81d31fb4e14d6ad208fb49",
+        "size": 207292354
+      },
+      {
+        "path": "data/claudecode/qwen38_27b/swe-rebench-v2/train-00001-of-00008.parquet",
+        "sha256": "2f3a0c05172647f452b3705ecd8b80e9551086ca4357db093b5de447a4f1bda9",
+        "size": 245228664
+      },
+      {
+        "path": "data/claudecode/qwen38_27b/swe-rebench-v2/train-00002-of-00008.parquet",
+        "sha256": "c7f01c7356e699ddd6b21f4fcde04898691638fe8afcd02c30169da94ddcae39",
+        "size": 218859262
+      },
+      {
+        "path": "data/claudecode/qwen38_27b/swe-rebench-v2/train-00003-of-00008.parquet",
+        "sha256": "9a3c0657ea08f593b5c3032cf86992f241ea7beeb32b0c8d46928368c8b4be14",
+        "size": 208719673
+      },
+      {
+        "path": "data/claudecode/qwen38_27b/swe-rebench-v2/train-00004-of-00008.parquet",
+        "sha256": "6195869fb97c4e491fce1922d55916332f8ee5f0e742a72df311290783f035ad",
+        "size": 211497917
+      },
+      {
+        "path": "data/claudecode/qwen38_27b/swe-rebench-v2/train-00005-of-00008.parquet",
+        "sha256": "15586a80900a490625bbc1c30f4efe2c47fc9614d9369cdad8be42f935d26891",
+        "size": 216707756
+      },
+      {
+        "path": "data/claudecode/qwen38_27b/swe-rebench-v2/train-00006-of-00008.parquet",
+        "sha256": "263665046bc0f265be6c020ab8d7c5f0c80070c5094d0b003c3bddb07db7ffdc",
+        "size": 205196815
+      },
+      {
+        "path": "data/claudecode/qwen38_27b/swe-rebench-v2/train-00007-of-00008.parquet",
+        "sha256": "482ac3c309ea15e4de6a0991a93352ec74be02cfaf9dd82e020ca6b66ea0cf4e",
+        "size": 121616689
+      }
+    ]
+  },
+  "orchard": {
+    "dataset": "microsoft/Orchard",
+    "revision": "70c05ec1f20f823ae6adc60374922e9271bb74e2",
+    "license": "mit",
+    "files": [
+      {
+        "path": "swe/train/data-00000-of-00019.parquet",
+        "sha256": "9f86205623f9afd41711c4e887631aa52732042d1482ffd981796f061b39197f",
+        "size": 551087813
+      },
+      {
+        "path": "swe/train/data-00013-of-00019.parquet",
+        "sha256": "41ebdcf95eda679b1f793411f521a3ab8957271c6aca869afdfa95d58197349b",
+        "size": 406705526
+      },
+      {
+        "path": "swe/train/data-00018-of-00019.parquet",
+        "sha256": "8c2800b16088d7d003dd0d093cfaf1ea9d646729caeb327c65c7f4482d178c2f",
+        "size": 405438853
+      }
+    ]
+  }
+}

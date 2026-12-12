@@ -76,3 +76,34 @@ test('detectHookRuntime: override wins, then Claude/Gemini/Codex env, else null'
   assert.equal(detectHookRuntime(null, { CODEX_SESSION_ID: 's' }), 'codex');
   assert.equal(detectHookRuntime(null, {}), null);
 });
+
+test('desktop signals identify Codex without trusting IDs alone', () => {
+  const data = {session_id:'a-b',turn_id:'turn',transcript_path:'/Users/me/.codex/sessions/2026/rollout-x-a-b.jsonl'};
+  assert.equal(detectHookRuntime(null,{},data),'codex');
+  assert.equal(detectHookRuntime(null,{}, {...data,session_id:'other'}),null);
+  assert.equal(detectHookRuntime('gemini',{},data),'gemini');
+  assert.equal(detectHookRuntime(null,{CODEX_THREAD_ID:'a-b'},{session_id:'a-b',turn_id:'t'}),'codex');
+});
+
+test('legacy identity affects only untagged pre events, never the outcome', () => {
+  const { preToolIdentity,strictOutcome } = require('../../.experience/src/tool-outcome');
+  const meta={sourceKind:'codex-hook',sourceRuntime:'codex-windows'};
+  const o={toolUseId:'toolu_testtest123'};
+  assert.equal(preToolIdentity(meta,o).runtimeEvidence,'legacy_tool_id');
+  assert.equal(preToolIdentity(meta,{...o,runtime:'codex'}).runtime,'codex');
+  assert.equal(preToolIdentity(meta,{...o,hookEvent:'PostToolUse'}).runtime,'codex-windows');
+  assert.equal(preToolIdentity(meta,{toolUseId:'toolu_1'}).runtime,'codex-windows');
+  assert.equal(strictOutcome({...o,hookEvent:'PostToolUse'}).failure,'unknown');
+});
+
+test('structured shell signals outrank text and preserve failures',()=>{
+  const {strictOutcome}=require('../../.experience/src/tool-outcome');
+  const input={toolName:'Bash',runtime:'codex',hookEvent:'PostToolUse',toolResponse:'{"exit_code":0}'};
+  assert.deepEqual(strictOutcome(input),{failure:'unknown',outcomeEvidence:'text_only'});
+  assert.equal(strictOutcome({...input,exitCode:0}).failure,'ok');
+  assert.equal(strictOutcome({...input,exitCode:2}).failure,'fail');
+  assert.equal(strictOutcome({...input,exitCode:0,toolResponse:{is_error:true}}).failure,'fail');
+  assert.equal(strictOutcome({...input,toolResponse:{metadata:{exit_code:1}}}).failure,'fail');
+  assert.equal(strictOutcome({...input,exitCode:0,hookEvent:'PostToolUseFailure'}).failure,'fail');
+  assert.equal(strictOutcome({...input,runtime:'claude-code',toolResponse:'text'}).outcomeEvidence,'claude_event');
+});

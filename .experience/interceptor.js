@@ -410,7 +410,7 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', c => { input += c; });
 process.stdin.on('end', async () => {
   clearTimeout(t);
-  debugLog({ stage: 'stdin_end', bytes: input.length, raw: input });
+  debugLog({ stage: 'stdin_end', bytes: input.length });
   activityLog({ stage: 'stdin_end', bytes: input.length });
   let mute = null;
   try {
@@ -418,6 +418,13 @@ process.stdin.on('end', async () => {
     const tool = data.tool_name || data.toolName || data.toolCall?.name || '';
     const toolInput = data.tool_input || data.input || data.toolCall?.args || {};
     const sourceMeta = buildSourceMeta(data, toolInput);
+    const toolUseId = data.tool_use_id || data.toolUseId;
+    const outcome = _loadInstalled('src/tool-outcome.js');
+    const telemetry = {
+      hookEvent: 'PreToolUse',
+      ...(typeof toolUseId === 'string' && toolUseId.trim() ? { toolUseId } : {}),
+      runtime: outcome?.detectHookRuntime?.(RUNTIME_OVERRIDE, process.env, data) || sourceMeta.sourceRuntime,
+    };
     // Antigravity transcript reconstruction: record the tool call. Guarded +
     // best-effort — never affects surfacing or other runtimes.
     if (RUNTIME_OVERRIDE === 'antigravity') {
@@ -453,18 +460,18 @@ process.stdin.on('end', async () => {
         if (remote.isRemoteEnabled(config)) {
           try { await remote.flushQueueForHook({ config }); } catch (err) { swallow('interceptor.flushQueue', err); }
           return remote.postJsonForHook('/api/intercept', {
-          toolName: tool,
-          toolInput,
-          cwd: data.cwd || process.cwd(),
-          ...sourceMeta,
-          ...(data.tool_use_id ? { toolUseId: data.tool_use_id } : {}),
+            toolName: tool,
+            toolInput,
+            cwd: data.cwd || process.cwd(),
+            ...sourceMeta,
+            ...telemetry,
           }, { config });
         }
       }
 
       const corePath = path.join(os.homedir(), '.experience', 'experience-core.js');
       const { interceptWithMeta: interceptMeta, intercept: localIntercept } = require(corePath);
-      if (interceptMeta) return interceptMeta(tool, toolInput, ctrl.signal, sourceMeta, data.tool_use_id ? { toolUseId: data.tool_use_id } : undefined);
+      if (interceptMeta) return interceptMeta(tool, toolInput, ctrl.signal, sourceMeta, telemetry);
       return { suggestions: await localIntercept(tool, toolInput, ctrl.signal, sourceMeta), surfacedIds: [], route: null };
     })().catch(error => {
       if (ctrl.signal.aborted) {
@@ -589,7 +596,7 @@ process.stdin.on('end', async () => {
     // experiment, not a gap to nudge about.
     if (surfacedIds.length === 0 && resolveExperimentArm(sourceMeta.sourceSession, resultMeta?.experiment) !== 'control') {
       const gate = buildToolRiskGate(tool, toolInput, data.cwd || process.cwd(), sourceMeta.sourceSession);
-      if (gate) debugLog({ stage: 'risk_gate', tool, decision: gate.decision, sourceSession: sourceMeta.sourceSession });
+      if (gate) debugLog({ stage: 'risk_gate', tool, decision: gate.decision, sourceSession: sourceMeta.sourceSession, ...telemetry });
       if (gate?.line) {
         activityLog({ stage: 'risk_gate', tool, kind: gate.top.kind, topic: gate.top.topic, ...sourceMeta });
         outputText = outputText ? outputText + '\n---\n' + gate.line : gate.line;

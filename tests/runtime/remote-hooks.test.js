@@ -480,3 +480,45 @@ test('remote stop-extractor posts transcript to VPS instead of local core', { sk
     server.close();
   }
 });
+
+test('tool IDs survive parallel hooks, reverse-order results and older thin clients', { skip: REMOTE_POSITIVE_SKIP }, async t => {
+  const home = makeTempHome();
+  fs.mkdirSync(path.join(home, '.experience', 'src'));
+  copyRuntime(home, ['interceptor.js', 'interceptor-post.js', 'remote-client.js', 'src/tool-outcome.js']);
+  const rows = [];
+  const { server, port } = await startServer((req, res) => {
+    let raw = '';
+    req.on('data', b => { raw += b; });
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      rows.push([req.url, body.sourceSession, body.toolUseId, body.hookEvent, body.runtime, body.exitCode]);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, suggestions: null, surfacedIds: [] }));
+    });
+  });
+  t.after(() => { server.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  writeConfig(home, { serverBaseUrl: 'http://127.0.0.1:' + port, serverHookTimeoutMs: 3000 });
+  async function invoke(event, id, session = 'session-one') {
+    const script = event === 'PreToolUse' ? 'interceptor.js' : 'interceptor-post.js';
+    const result = await runHook(home, script, {
+      hook_event_name: event, session_id: session, tool_name: 'Bash', tool_input: { command: 'npm test' },
+      ...id, tool_response: { exit_code: 0 }, cwd: home,
+    }, { CODEX_SESSION_ID: session, CLAUDE_PROJECT_DIR: '', CLAUDE_CODE_SESSION_ID: '', GEMINI_SESSION_ID: '' });
+    assert.equal(result.status, 0);
+  }
+  await Promise.all([invoke('PreToolUse', { toolUseId: 'one' }), invoke('PreToolUse', { tool_use_id: 'two' })]);
+  await invoke('PostToolUseFailure', { toolUseId: 'two' });
+  await invoke('PostToolUse', { tool_use_id: 'one', exit_code: 7 });
+  assert.equal(rows.at(-1)[5], 7);
+  await invoke('PreToolUse', { toolUseId: 'one' }, 'session-two');
+  await invoke('PostToolUse', {}, 'session-two');
+  assert.deepEqual(rows.slice(0, 2).map(r => r[2]).sort(), ['one', 'two']);
+  assert.ok(rows.slice(0, 2).every(r => r[3] === 'PreToolUse' && r[4] === 'codex'));
+  assert.deepEqual(rows.slice(2).map(r => r.slice(1, 4)), [
+    ['session-one', 'two', 'PostToolUseFailure'], ['session-one', 'one', 'PostToolUse'],
+    ['session-two', 'one', 'PreToolUse'], ['session-two', null, 'PostToolUse'],
+  ]);
+  fs.unlinkSync(path.join(home, '.experience', 'src', 'tool-outcome.js'));
+  await invoke('PostToolUseFailure', { tool_use_id: 'old' });
+  assert.deepEqual(rows.at(-1).slice(2, 4), ['old', 'PostToolUseFailure']);
+});

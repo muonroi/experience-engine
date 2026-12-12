@@ -79,11 +79,22 @@ function normalizeSuite(raw, collections) {
     targetCollection: String(raw?.targetCollection || '').trim() || 'experience-principles',
     collections: Array.isArray(raw?.collections) && raw.collections.length > 0 ? raw.collections : collections,
     seed: Array.isArray(raw?.seed) ? raw.seed.map((item, index) => normalizeCase(item, 'seed', index)) : [],
+    controls: Array.isArray(raw?.controls) ? raw.controls.map((item, index) => normalizeCase(item, 'control', index)) : [],
+    maxFpr: raw?.maxFpr,
     holdout: Array.isArray(raw?.holdout) ? raw.holdout.map((item, index) => normalizeCase(item, 'holdout', index)) : [],
   };
   if (!suite.principleId) throw new Error(`suite "${suite.name}" is missing principleId`);
   if (suite.seed.length === 0) throw new Error(`suite "${suite.name}" must include at least one seed case`);
   if (suite.holdout.length === 0) throw new Error(`suite "${suite.name}" must include at least one holdout case`);
+  if (suite.controls.length && (!Number.isFinite(suite.maxFpr) || suite.maxFpr < 0 || suite.maxFpr >= 1)) {
+    throw new Error('controlled suite needs maxFpr in [0,1)');
+  }
+  const seen = new Set();
+  for (const item of [...suite.seed, ...suite.holdout, ...suite.controls]) {
+    const normalized = item.text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    if (!normalized || seen.has(normalized)) throw new Error('duplicate or empty case text across suite');
+    seen.add(normalized);
+  }
   return suite;
 }
 
@@ -121,7 +132,7 @@ async function evaluateCases(cases, kind, suite, args, deps) {
   const results = [];
   for (const item of cases) {
     const candidates = await searchCandidates(item.text, suite, deps, args.topK);
-    const target = findTargetMatch(candidates, suite, args.threshold);
+    const target = findTargetMatch(candidates.slice(0, args.topK), suite, args.threshold);
     const top = candidates.slice(0, args.topK).map((point) => ({
       id: point.id,
       collection: point._collection,
@@ -135,6 +146,12 @@ async function evaluateCases(cases, kind, suite, args, deps) {
         projectSlug: item.projectSlug,
         sourceSession: `holdout:${suite.name}:${item.id}`,
         label: item.id,
+        ...(item === cases[cases.length - 1] ? { suiteV1: {
+          name: suite.name, tested: cases.length,
+          matched: results.filter(r => r.matched).length + Number(target.matched),
+          controls: suite.controls.length, falseAlerts: suite.falseAlerts,
+          maxFpr: suite.maxFpr ?? null,
+        } } : {}),
       });
     }
 
@@ -152,7 +169,9 @@ async function evaluateCases(cases, kind, suite, args, deps) {
 async function evaluateSuite(rawSuite, args, deps) {
   const suite = normalizeSuite(rawSuite, args.collections.length > 0 ? args.collections : DEFAULT_COLLECTIONS);
   const seed = await evaluateCases(suite.seed, 'seed', suite, args, deps);
-  const holdout = await evaluateCases(suite.holdout, 'holdout', suite, args, deps);
+  const controls = await evaluateCases(suite.controls, 'control', suite, args, deps);
+  const falseAlerts = controls.filter(r => r.matched).length;
+  const holdout = await evaluateCases(suite.holdout, 'holdout', { ...suite, falseAlerts }, args, deps);
 
   return {
     name: suite.name,
@@ -165,6 +184,7 @@ async function evaluateSuite(rawSuite, args, deps) {
       tested: seed.length,
       cases: seed,
     },
+    controls: { falseAlerts, tested: controls.length, maxFpr: suite.maxFpr ?? null, cases: controls },
     holdoutProof: {
       matched: holdout.filter((item) => item.matched).length,
       tested: holdout.length,
@@ -202,6 +222,7 @@ function formatHuman(result) {
   for (const suite of result.suites) {
     lines.push(`${suite.name} [${suite.targetCollection}:${suite.principleId}]`);
     lines.push(`  seed support: ${suite.seedSupport.matched}/${suite.seedSupport.tested}`);
+    lines.push(`  negative controls: ${suite.controls.falseAlerts}/${suite.controls.tested} false alerts`);
     lines.push(`  holdout proof: ${suite.holdoutProof.matched}/${suite.holdoutProof.tested}`);
   }
   return lines.join('\n');

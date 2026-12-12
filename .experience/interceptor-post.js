@@ -96,12 +96,14 @@ function buildOutcomeFields(data, hookEvent, toolName, toolInput, toolOutput) {
   const mod = loadToolOutcome();
   if (!mod) return null;
   try {
-    const runtime = mod.detectHookRuntime(RUNTIME_OVERRIDE) || null;
+    const runtime = mod.detectHookRuntime(RUNTIME_OVERRIDE, process.env, data) || null;
+    const exitCode = data.exit_code ?? data.exitCode;
+    const signals = { hookEvent, toolName, toolResponse: toolOutput, runtime, exitCode: Number.isSafeInteger(exitCode) ? exitCode : undefined };
     return {
       hookEvent,
       toolUseId: data?.tool_use_id || data?.toolUseId || null,
       inputHash: mod.inputHash(toolName, toolInput),
-      failure: mod.classifyToolFailure({ hookEvent, toolName, toolResponse: toolOutput, runtime }),
+      ...(mod.strictOutcome ? mod.strictOutcome(signals) : { failure: mod.classifyToolFailure(signals) }),
       clientTs: new Date().toISOString(),
       runtime,
     };
@@ -133,7 +135,8 @@ function activityLog(event) {
   try {
     const core = require(path.join(EXP_DIR, 'experience-core.js'));
     if (typeof core._activityLog === 'function') {
-      core._activityLog({ op: 'hook', hook: 'interceptor-post', ...event });
+      core._activityLog({ op: 'hook', hook: 'interceptor-post', ...event,
+        ...(event.stage === 'parsed' && core._callScope ? { callScope: core._callScope() } : {}) });
     }
   } catch { /* no local core on a thin client — the server keeps the activity log */ }
 }
@@ -227,7 +230,7 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', c => { input += c; });
 process.stdin.on('end', async () => {
   clearTimeout(t);
-  debugLog({ stage: 'stdin_end', bytes: input.length, raw: input });
+  debugLog({ stage: 'stdin_end', bytes: input.length });
   activityLog({ stage: 'stdin_end', bytes: input.length });
 
   try {
@@ -259,7 +262,7 @@ process.stdin.on('end', async () => {
 
     const toolName   = data.tool_name  || data.toolName  || data.toolCall?.name || '';
     const toolInput  = data.tool_input || data.input     || data.toolCall?.args || {};
-    const hookEvent  = data.hook_event_name || (FAILURE_EVENT_FLAG ? 'PostToolUseFailure' : 'PostToolUse');
+    const hookEvent  = data.hook_event_name || data.hookEvent || (FAILURE_EVENT_FLAG ? 'PostToolUseFailure' : 'PostToolUse');
     const isFailureEvent = hookEvent === 'PostToolUseFailure';
     // A failure event carries no tool_response; its error lives at the top level.
     // Shape it so the legacy classifier (toolOutcome) reads 'error' for it too.
@@ -269,9 +272,11 @@ process.stdin.on('end', async () => {
         is_error: true,
         ...(data.is_interrupt === true ? { interrupted: true } : {}),
       }
-      : (data.tool_response || data.toolResponse || data.output || data.result || {});
+      : (data.tool_response ?? data.toolResponse ?? data.output ?? data.result ?? {});
     const sourceMeta = buildSourceMeta(data, toolInput);
     const outcome = buildOutcomeFields(data, hookEvent, toolName, toolInput, toolOutput);
+    const rawId = data.tool_use_id || data.toolUseId;
+    const toolUseId = typeof rawId === 'string' && rawId.trim() ? rawId : null;
     // Antigravity transcript reconstruction: record the tool result so the
     // extractor can pair it with the PreToolUse tool_use (trap/recipe signals).
     if (RUNTIME_OVERRIDE === 'antigravity') {
@@ -308,7 +313,8 @@ process.stdin.on('end', async () => {
       surfacedCount: surfacedIds.length,
       surfaced: surfacedIds.slice(0, 8).map(s => ({ collection: s.collection, pointId: String(s.id || '').slice(0, 8) })),
       toolOutcome: classifyOutcome(toolName, toolInput, toolOutput),
-      ...(outcome ? { failure: outcome.failure, inputHash: outcome.inputHash, toolUseId: outcome.toolUseId, hookEvent: outcome.hookEvent, runtime: outcome.runtime } : {}),
+      hookEvent, toolUseId,
+      ...(outcome ? { failure: outcome.failure, outcomeEvidence: outcome.outcomeEvidence, inputHash: outcome.inputHash, runtime: outcome.runtime || sourceMeta.sourceRuntime } : {}),
       ...sourceMeta
     });
 
@@ -337,7 +343,9 @@ process.stdin.on('end', async () => {
           surfacedIds: isFailureEvent ? [] : surfacedIds,
           cwd: data.cwd || process.cwd(),
           ...sourceMeta,
-          ...(outcome ? { hookEvent: outcome.hookEvent, toolUseId: outcome.toolUseId, clientTs: outcome.clientTs, runtime: outcome.runtime } : {}),
+          hookEvent, toolUseId,
+          ...(Number.isSafeInteger(data.exit_code ?? data.exitCode) ? { exitCode: data.exit_code ?? data.exitCode } : {}),
+          ...(outcome ? { clientTs: outcome.clientTs, runtime: outcome.runtime } : {}),
         };
         try {
           await remote.postJsonForHook('/api/posttool', body, { config });

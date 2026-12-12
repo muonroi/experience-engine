@@ -28,6 +28,7 @@ const _graph = require('./src/graph');
 const _evolution = require('./src/evolution');
 const _router = require('./src/router');
 const _activity = require('./src/activity');
+const _toolOutcome = require('./src/tool-outcome');
 const _hittrack = require('./src/hittrack');
 const _intercept = require('./src/intercept');
 const _stance = require('./src/stance-weights');
@@ -78,6 +79,77 @@ function recallSummary(lines, identity) {
     return { collection: point._collection, id: point.id };
   });
   return { version: 1, count: rendered.length, top5 };
+}
+
+// No vectors, solution text or raw IDs. A changed solution gets a new label
+// reference. Keep the first displayed primary line separate from NO_HINT
+// when it is outside this deliberately strict project-only sample.
+function candidateObserver(project) {
+  const counts = { localCommand: 0, localFile: 0, unsafe: 0, superseded: 0, permanentNoise: 0,
+    irrelevant: 0, negative: 0, missingProject: 0, conflictingProject: 0 };
+  function count(reason) { counts[reason]++; }
+  const byPoint = new Map();
+  const refs = new Set();
+  const keys = new Set();
+  const scope = _toolOutcome.callScope(_config.getExpUser());
+  function onCandidate(point, exp) {
+    if (point._lexicalOnly || point._graphEdge || !point.id || !point._collection ||
+        !Number.isFinite(point.score) || !Number.isFinite(point._effectiveScore)) return;
+    const tags = [exp.scope?.project_slug, exp.scope?.projectSlug, exp._projectSlug, point.payload?.scope_project_slug]
+      .filter(tag => tag != null);
+    if (!tags.length) return count('missingProject');
+    if (tags.some(tag => typeof tag !== 'string' || tag.trim().toLowerCase() !== project)) return count('conflictingProject');
+    keys.add(_utils.pointSourceKey(point));
+    if (refs.size >= 16) return;
+    const ref = require('node:crypto').createHash('sha256')
+      .update(JSON.stringify([scope, project, point._collection, point.id, exp.solution])).digest('hex').slice(0, 32);
+    if (refs.has(ref)) return;
+    refs.add(ref);
+    byPoint.set(point, { ref, cosine: point.score, effective: point._effectiveScore });
+  }
+  function snapshot(lines, pointByLine) {
+    const first = lines.length ? byPoint.get(pointByLine.get(lines[0]))?.ref || 'OUT_OF_POOL' : null;
+    return { version: 1, first, candidates: [...byPoint.values()], counts };
+  }
+  return { onCandidate, snapshot, count, keys };
+}
+
+// One remote search per learned tier. Both share a deadline, including
+// when a stalled client does not honour cancellation.
+async function probeProject(vector, filter, project, parent) {
+  const start = Date.now();
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  let timer;
+  try {
+    if (parent?.aborted) return { status: 'cancelled' };
+    parent?.addEventListener('abort', abort, { once: true });
+    const deadline = new Promise((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+      timer = setTimeout(abort, 50);
+    });
+    const strict = { ...filter, must: [...(filter?.must || []), { key: 'scope_project_slug', match: { value: project } }] };
+    const requests = [1, 2].map(i => _qdrant.searchCollection(COLLECTIONS[i].name, vector, 32,
+      controller.signal, strict, { remoteOnly: true }));
+    const pools = await Promise.race([Promise.all(requests), deadline]);
+    return { status: 'ok', searchMs: Date.now() - start, pools };
+  } catch {
+    const status = parent?.aborted ? 'cancelled' : controller.signal.aborted ? 'timeout' : 'unavailable';
+    return { status, searchMs: Date.now() - start };
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener('abort', abort);
+    abort();
+  }
+}
+
+function matchesProject(point, project) {
+  if (!point?.id || point.payload?.scope_project_slug !== project) return false;
+  try {
+    const exp = JSON.parse(point.payload.json);
+    return [exp.scope?.project_slug, exp.scope?.projectSlug, exp._projectSlug].every(tag =>
+      tag == null || (typeof tag === 'string' && tag.trim().toLowerCase() === project));
+  } catch { return false; }
 }
 
 // --- interceptWithMeta: main entry point ---
@@ -211,6 +283,12 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     ...queryFilter,
     must_not: [...(queryFilter?.must_not || []), { is_empty: { key: 'json' } }],
   };
+  const sampled = process.env.EXPERIENCE_PRETOOL_SAMPLE === 'v1' && !recallMode && _intercept.isActionKnownHook(toolName) &&
+    (options?.hookEvent || 'PreToolUse') === 'PreToolUse' && sourceMeta.sourceSession &&
+    typeof options?.toolUseId === 'string' && options.toolUseId.trim() &&
+    _utils.isCanonicalProjectSlug(sourceMeta.project_slug) && !['*', 'any', 'all', 'unknown'].includes(queryProjectSlug);
+  const projectProbe = sampled && process.env.EXPERIENCE_PROJECT_SHADOW === 'v1'
+    ? probeProject(vector, queryFilter, queryProjectSlug, signal) : null;
   const searchResults = await Promise.all([
     _qdrant.searchCollection(COLLECTIONS[0].name, vector, tkFor(0), signal, principlesFilter),
     _qdrant.searchCollection(COLLECTIONS[1].name, vector, tkFor(1), signal, queryFilter),
@@ -411,14 +489,15 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     formatInput: 0, confidenceRejected: 0, scoreRejected: 0, formatted: 0,
     budgetRemoved: 0, budgeted: 0, sessionRemoved: 0,
   } : null;
-  function rankAndGate(rankCtx, logStages) {
+  const observer = sampled ? candidateObserver(queryProjectSlug) : null;
+  function rankAndGate(rankCtx, logStages, [tier0, tier1, tier2] = [t0, t1, t2]) {
     // Recall: preserve the RRF-fused order (hybridFuse already ranked); passive
     // hints use the penalty-weighted effective-score sort.
     const rankOpts = recallMode ? { preserveOrder: true } : (rankCtx ? { confidenceCtx: rankCtx } : {});
-    let q0 = _utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(t0, COLLECTIONS[0].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[0].name);
-    let q1 = _utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(t1, COLLECTIONS[1].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[1].name);
+    let q0 = _utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(tier0, COLLECTIONS[0].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[0].name);
+    let q1 = _utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(tier1, COLLECTIONS[1].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[1].name);
     // Probationary T2 selection keeps the legacy confidence in v1 (spec §3 B3).
-    let q2 = _scoring.selectProbationaryT2Points(_utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(t2, COLLECTIONS[2].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[2].name));
+    let q2 = _scoring.selectProbationaryT2Points(_utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(tier2, COLLECTIONS[2].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[2].name));
 
     let promptRemoved = 0;
     if (_intercept.isPromptHookPrecisionGate(toolName, sourceMeta)) {
@@ -436,6 +515,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     // filterByActionRelevance for the evidence trail (precision 57% drag).
     if (_intercept.isActionKnownHook(toolName)) {
       const relMeta = { cwd: sourceMeta.cwd || filePath || '', project_slug: sourceMeta.project_slug };
+      if (observer && logStages) relMeta.onRecovered = observer.count;
       const a1 = _intercept.filterByActionRelevance(q1, COLLECTIONS[1].name, toolName, toolInput, relMeta);
       const a2 = _intercept.filterByActionRelevance(q2, COLLECTIONS[2].name, toolName, toolInput, relMeta);
       if (preTool && logStages) {
@@ -543,7 +623,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
       }
     }
   } else {
-    const primaryOpts = preTool ? { ...fmtOpts, preTool } : fmtOpts;
+    const primaryOpts = preTool ? { ...fmtOpts, preTool, onCandidate: observer?.onCandidate, onReject: observer?.count } : fmtOpts;
     lines = [r0, r1, r2].flatMap((points, i) => {
       const formatted = _format.formatPoints(points, primaryOpts);
       const kept = _format.applyBudget(formatted, budgetFor(i));
@@ -688,9 +768,42 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     });
   }
 
+  let projectShadow;
+  if (projectProbe) {
+    const { status, searchMs, pools } = await projectProbe;
+    projectShadow = { status, searchMs };
+    if (status === 'ok') {
+      try {
+        const started = Date.now();
+        const depths = [8, 16, 32].map(k => {
+          const tiers = pools.map(pool => pool.slice(0, k).filter(point => matchesProject(point, queryProjectSlug)));
+          const { r1: first, r2: second } = rankAndGate(confidenceCtx, false, [[], tiers[0], tiers[1]]);
+          const eligible = new Set(), above = new Set();
+          _format.formatPoints([...first, ...second], {
+            confidenceCtx,
+            onCandidate(point) { eligible.add(_utils.pointSourceKey(point)); },
+            onLine(line, point) { above.add(_utils.pointSourceKey(point)); },
+          });
+          const added = keys => [...keys].filter(key => !observer.keys.has(key)).length;
+          return { k, retrieved: tiers[0].length + tiers[1].length, eligible: eligible.size,
+            added: added(eligible), aboveFloor: above.size, addedAboveFloor: added(above) };
+        });
+        projectShadow = { status, searchMs, depths, rankMs: Date.now() - started };
+      } catch { projectShadow = { status: 'invalid', searchMs }; }
+    }
+  }
   _activity.activityLog({
     op: 'intercept', stage: 'search_done', tool: toolName, query: query.slice(0, 120),
-    ...(preTool ? { preTool } : {}),
+    ...(projectShadow ? { projectShadow } : {}),
+    ...(observer ? { preToolSample: observer.snapshot(lines, pointByLine) } : {}),
+    ...(preTool ? {
+      preTool,
+      ...(typeof options?.toolUseId === 'string' && options.toolUseId.trim() ? { toolUseId: options.toolUseId } : {}),
+      hookEvent: options?.hookEvent || 'PreToolUse',
+      ..._toolOutcome.preToolIdentity(sourceMeta, options),
+      callScope: _toolOutcome.callScope(_config.getExpUser()),
+      inputHash: _toolOutcome.inputHash(toolName, toolInput),
+    } : {}),
     scores: [...r0, ...r1, ...r2].map(p => p._effectiveScore ?? p.score).sort((a, b) => b - a).slice(0, 3),
     result: lines.length > 0 ? 'suggestion' : null, hasResult: lines.length > 0,
     surfacedCount: shownSurfacedMeta.length, surfaced: shownSurfacedMeta.slice(0, 8).map(s => ({ collection: s.collection, pointId: String(s.id || '').slice(0, 8) })),
@@ -848,6 +961,7 @@ module.exports = {
   _applySurfaceUpdate: _hittrack.applySurfaceUpdate,
   _applyHoldoutOutcome: _hittrack.recordHoldoutOutcomeOnData,
   _activityLog: _activity.activityLog,
+  _callScope: () => _toolOutcome.callScope(_config.getExpUser()),
   _detectContext: _utils.detectContext,
   _buildQuery: _utils.buildQuery,
   _computeEffectiveScore: _scoring.computeEffectiveScore,

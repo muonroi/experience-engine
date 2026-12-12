@@ -75,24 +75,35 @@ test('computePrincipleQualityStats counts abstraction-ready principle payloads',
   assert.equal(stats.qualityReady, 1);
 });
 
-test('computeNovelProofStats prefers holdout evidence and retains legacy fallback counts', () => {
-  const stats = computeNovelProofStats([
-    pointFrom({
-      principle: 'When failure wording changes, abstract by judgment',
-      novelCaseEvidence: { holdoutMatchedCount: 2, holdoutTestedCount: 3 },
-    }),
-    pointFrom({
-      principle: 'Legacy principle',
-      hitCount: 4,
-    }),
-  ]);
+function proof(overrides = {}) {
+  return pointFrom({ principle: 'P', novelCaseEvidence: { suitesV1: [
+    { name: 'family', tested: 3, matched: 2, controls: 4, falseAlerts: 0, maxFpr: 0, ...overrides },
+  ] } });
+}
 
-  assert.equal(stats.principlesWithNovelHit, 2);
+test('novel proof includes fully missed suites and excludes legacy touches', () => {
+  const stats = computeNovelProofStats([
+    proof(), proof({ tested: 9, matched: 0 }),
+    pointFrom({ hitCount: 4 }),
+  ]);
+  assert.equal(stats.principlesWithNovelHit, 1);
   assert.equal(stats.holdoutMatched, 2);
-  assert.equal(stats.holdoutTested, 3);
+  assert.equal(stats.holdoutTested, 12);
   assert.equal(stats.legacyNovelHits, 1);
-  assert.equal(stats.holdoutMatchRate, 67);
+  assert.equal(stats.holdoutMatchRate, 17);
   assert.equal(stats.pass, true);
+});
+
+test('historical counters, reused projects and uncontrolled hits cannot pass', () => {
+  const stats = computeNovelProofStats([
+    pointFrom({ hitCount: 5, novelCaseEvidence: { holdoutMatchedCount: 0, holdoutTestedCount: 9 } }),
+    pointFrom({ confirmedProjects: ['a','b'], novelCaseEvidence: { holdoutMatchedCount: 2, holdoutTestedCount: 2 } }),
+    proof({ matched: 0 }), proof({ controls: 0 }), proof({ falseAlerts: 1 }),
+    proof({ matched: 4 }), proof({ controls: -1 }), proof({ maxFpr: null }),
+  ]);
+  assert.equal(stats.pass, false);
+  assert.equal(stats.legacyTested, 11);
+  assert.equal(stats.principlesWithNovelHit, 0);
 });
 
 test('computeRecurrenceReduction compares recent mistakes against the prior week by project and type', () => {

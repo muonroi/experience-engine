@@ -217,8 +217,9 @@ function isAbort(err, signal) {
   return err?.name === 'AbortError' || err?.name === 'TimeoutError' || !!signal?.aborted;
 }
 
-async function searchCollection(name, vector, topK, signal, extraFilter) {
-  if (!(await checkQdrant())) return fileStoreSearch(name, vector, topK);
+async function searchCollection(name, vector, topK, signal, extraFilter, { remoteOnly = false } = {}) {
+  // A probe uses its own deadline and must never update the serving health cache.
+  if (!remoteOnly && !(await checkQdrant())) return fileStoreSearch(name, vector, topK);
   try {
     const filter = { must: [buildQdrantUserFilter()] };
     if (extraFilter && typeof extraFilter === 'object') {
@@ -233,11 +234,15 @@ async function searchCollection(name, vector, topK, signal, extraFilter) {
       signal,
     });
     if (!res.ok) {
+      if (remoteOnly) throw new Error('Qdrant query failed');
       console.error(`[qdrant] searchCollection ${name} returned HTTP ${res.status}; falling back to FileStore`);
       return fileStoreSearch(name, vector, topK);
     }
-    return (await res.json()).result?.points ?? [];
+    const points = (await res.json()).result?.points;
+    if (remoteOnly && !Array.isArray(points)) throw new Error('Invalid Qdrant query result');
+    return points ?? [];
   } catch (err) {
+    if (remoteOnly) throw err;
     if (isAbort(err, signal)) {
       console.error(`[qdrant] searchCollection ${name} aborted (budget spent): ${err?.message}`);
       return [];

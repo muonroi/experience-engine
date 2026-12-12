@@ -24,7 +24,7 @@
 
 ```bash
 # SSH into VPS
-ssh -i ~/.ssh/muonroi_vps_rsa phila@72.61.127.154
+ssh -i ~/.ssh/muonroi_vps_rsa phila@100.79.164.25
 
 # Pull the latest develop branch
 cd /opt/muonroi/experience-engine

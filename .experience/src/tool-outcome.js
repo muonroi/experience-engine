@@ -120,6 +120,12 @@ function inputHash(toolName, toolInput) {
   return crypto.createHash('sha1').update(`${String(toolName || '')}\u0000${canonical}`).digest('hex').slice(0, 16);
 }
 
+// Partition offline joins by the configured brain user. Never trust a scope
+// supplied in an HTTP payload, or use this diagnostic label for authorization.
+function callScope(user) {
+  return crypto.createHash('sha256').update(String(user)).digest('hex').slice(0, 32);
+}
+
 /**
  * The runtime a hook is actually running under. The hooks' sourceRuntime field
  * cannot be used: Claude Code hooks are registered without --runtime, so their
@@ -127,19 +133,57 @@ function inputHash(toolName, toolInput) {
  * fields (confirmedSourceKinds), so it is not ours to rename. This is a separate,
  * experiment-only label.
  */
-function detectHookRuntime(runtimeOverride, env = process.env) {
+function detectHookRuntime(runtimeOverride, env = process.env, data = {}) {
   if (runtimeOverride) return String(runtimeOverride).toLowerCase();
+  // Desktop hook processes may inherit none of the CLI's environment.
+  // Check the envelope only. Never open a caller-supplied transcript.
+  const sid = data?.session_id;
+  const path = typeof data?.transcript_path === 'string' ? data.transcript_path.replace(/\\/g, '/') : '';
+  if (typeof sid === 'string' && /^[a-zA-Z0-9_-]+$/.test(sid) && data.turn_id &&
+      (env.CODEX_THREAD_ID === sid || (path.includes('/.codex/sessions/') && path.endsWith('-' + sid + '.jsonl')))) return 'codex';
   if (env.CLAUDE_PROJECT_DIR || env.CLAUDE_CODE_SESSION_ID) return 'claude-code';
   if (env.GEMINI_SESSION_ID || env.GEMINI_PROJECT_DIR) return 'gemini';
   if (env.CODEX_SESSION_ID) return 'codex';
   return null;
 }
 
+// Legacy clients sent only the generic platform label on PreToolUse.
+// This inference is for the search log alone, never the Claude success rule.
+function preToolIdentity(meta, opts) {
+  if (!opts?.runtime && meta.sourceKind === 'codex-hook' &&
+      ['codex-windows','codex-wsl'].includes(meta.sourceRuntime) &&
+      (!opts?.hookEvent || opts.hookEvent === 'PreToolUse') &&
+      typeof opts?.toolUseId === 'string' && /^toolu_[A-Za-z0-9_-]{8,120}$/.test(opts.toolUseId)) {
+    return { runtime: 'claude-code', runtimeEvidence: 'legacy_tool_id' };
+  }
+  return { runtime: opts?.runtime || meta.sourceRuntime || null };
+}
+
+function strictOutcome({ hookEvent, toolName, toolResponse, runtime, exitCode }) {
+  if (FAILURE_HOOK_EVENTS.has(hookEvent)) return { failure: 'fail', outcomeEvidence: 'failure_event' };
+  const explicit = numericExitCode(exitCode);
+  const top = Number.isSafeInteger(explicit) ? explicit : null;
+  // Codex Bash sends stdout as a string. Even valid JSON printed by the
+  // process is not a trustworthy exit status. Structured objects still count.
+  const raw = typeof toolResponse === 'string';
+  const textOnly = raw && toolName === 'Bash' && /^codex(?:-|$)/.test(runtime || '');
+  const response = textOnly ? null : raw ? parseStructuredString(toolResponse) : toolResponse;
+  const base = classifyToolFailure({ hookEvent, toolName, toolResponse: response });
+  if (base === 'fail') return { failure: 'fail', outcomeEvidence: 'structured' };
+  if (top !== null) return { failure: top === 0 ? 'ok' : 'fail', outcomeEvidence: 'exit_code' };
+  if (base === 'ok') return { failure: base, outcomeEvidence: 'structured' };
+  if (runtime === 'claude-code' && hookEvent === 'PostToolUse') return { failure: 'ok', outcomeEvidence: 'claude_event' };
+  return { failure: 'unknown', outcomeEvidence: raw ? 'text_only' : 'no_signal' };
+}
+
 module.exports = {
+  preToolIdentity,
+  strictOutcome,
   FAILURE_HOOK_EVENTS,
   isMutatingTool,
   classifyToolFailure,
   inputHash,
+  callScope,
   stableStringify,
   detectHookRuntime,
 };

@@ -137,7 +137,7 @@ test('server /api/posttool: failure event logs outcome fields and skips reconcil
       const res = fakeRes();
       await hooks.handlePostTool(fakeReq({
         toolName: 'Bash', toolInput: { command: 'npm test' }, toolOutput: { error: 'boom', is_error: true },
-        surfacedIds: [], sourceSession: 's-9', sourceRuntime: 'codex-wsl',
+        surfacedIds: [], sourceSession: 's-9', sourceRuntime: 'codex-wsl', callScope: 'untrusted',
         hookEvent: 'PostToolUseFailure', toolUseId: 'toolu_9', clientTs: '2026-09-25T00:00:00.000Z', runtime: 'claude-code',
       }), res);
       assert.equal(res.status, 200);
@@ -147,6 +147,8 @@ test('server /api/posttool: failure event logs outcome fields and skips reconcil
       assert.equal(ev.failure, 'fail');
       assert.equal(ev.toolOutcome, 'error');
       assert.equal(ev.toolUseId, 'toolu_9');
+      assert.match(ev.callScope, /^[a-f0-9]{32}$/);
+      assert.equal(ev.callScope, core._callScope());
       assert.equal(ev.runtime, 'claude-code');
       assert.equal(ev.clientTs, '2026-09-25T00:00:00.000Z');
 
@@ -157,6 +159,13 @@ test('server /api/posttool: failure event logs outcome fields and skips reconcil
       assert.equal(reconciled, 1);
       const ev2 = logged.filter((e) => e.op === 'posttool')[1];
       assert.equal(ev2.failure, 'unknown', 'keyword-free output from a non-Claude runtime is unknown');
+      assert.equal(ev2.outcomeEvidence, 'no_signal');
+      for (const exitCode of [undefined, 0, 7]) {
+        await hooks.handlePostTool(fakeReq({ toolName:'Bash', toolOutput:'{"exit_code":0}', runtime:'codex', exitCode }), fakeRes());
+        const row = logged.filter(e=>e.op==='posttool').at(-1);
+        assert.equal(row.failure, exitCode === undefined ? 'unknown' : exitCode === 0 ? 'ok' : 'fail');
+        assert.equal(row.outcomeEvidence, exitCode === undefined ? 'text_only' : 'exit_code');
+      }
       assert.equal(ev2.hookEvent, 'PostToolUse');
     } finally {
       core._activityLog = saved.log;

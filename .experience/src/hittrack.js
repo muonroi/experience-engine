@@ -69,6 +69,13 @@ function recordHoldoutOutcomeOnData(data, outcome = {}) {
   const projectSlug = String(outcome.projectSlug || '').trim();
   const sourceSession = String(outcome.sourceSession || '').trim();
   const matched = outcome.matched === true;
+  // Keep one completed snapshot per suite. Legacy counters mix session
+  // touches and harness labels, so they are retained for diagnostics only.
+  if (outcome.suiteV1) {
+    const previous = Array.isArray(evidence.suitesV1) ? evidence.suitesV1 : [];
+    evidence.suitesV1 = previous.filter(s => s?.name !== outcome.suiteV1.name)
+      .concat(outcome.suiteV1).slice(-100);
+  }
 
   if (!evidence.holdoutTestedKeys.includes(holdoutKey)) {
     evidence.holdoutTestedKeys.push(holdoutKey);
@@ -85,21 +92,6 @@ function recordHoldoutOutcomeOnData(data, outcome = {}) {
     evidence.holdoutSessions.push(sourceSession);
     if (evidence.holdoutSessions.length > 50) evidence.holdoutSessions = evidence.holdoutSessions.slice(-50);
   }
-  if (projectSlug && !evidence.holdoutProjects.includes(projectSlug)) {
-    evidence.holdoutProjects.push(projectSlug);
-    if (evidence.holdoutProjects.length > 20) evidence.holdoutProjects = evidence.holdoutProjects.slice(-20);
-  }
-  return data;
-}
-
-function recordNovelCaseEvidence(data, context = {}) {
-  if (!isPrincipleLikeEntry(data)) return data;
-  ensureNovelCaseEvidence(data);
-  const evidence = data.novelCaseEvidence;
-  const sourceSession = String(context.sourceSession || '').trim();
-  const projectSlug = String(context.projectSlug || '').trim();
-  const dedupeKey = sourceSession || `${projectSlug || 'unknown-project'}:${data.lastHitAt || new Date().toISOString()}`;
-  recordHoldoutOutcomeOnData(data, { holdoutKey: dedupeKey, matched: true, projectSlug, sourceSession });
   if (projectSlug && !evidence.holdoutProjects.includes(projectSlug)) {
     evidence.holdoutProjects.push(projectSlug);
     if (evidence.holdoutProjects.length > 20) evidence.holdoutProjects = evidence.holdoutProjects.slice(-20);
@@ -132,7 +124,7 @@ function applyHitUpdateWithContext(context = {}) {
       if (data.confirmedSourceKinds.length > 20) data.confirmedSourceKinds = data.confirmedSourceKinds.slice(-20);
       data.lastConfirmedSourceKind = sourceKind;
     }
-    recordNovelCaseEvidence(data, context);
+    // Incidental use is not a labeled holdout. Only the explicit harness records proof.
     return data;
   };
 }
@@ -279,7 +271,6 @@ module.exports = {
   applyHitUpdate,
   applySurfaceUpdate,
   recordHoldoutOutcomeOnData,
-  recordNovelCaseEvidence,
   applyHitUpdateWithContext,
   applyNoiseDispositionData,
   incrementIrrelevantWithReasonData,

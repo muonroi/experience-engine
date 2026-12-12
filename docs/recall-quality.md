@@ -149,3 +149,127 @@ only. SessionRemoved counts both deduplication passes after graph expansion.
 Use surfacedCount for the final primary results. Exclude smoke sessions and
 report the number of distinct sessions alongside event totals. Neither a low
 display rate nor a high repeat rate alone measures relevance.
+
+### Pairing PreToolUse with outcomes
+
+Run `node tools/exp-pretool-audit.js ~/.experience/activity.jsonl.1 ~/.experience/activity.jsonl`
+on the log owner. Pass just the current file if there is no rotated file.
+To isolate a release window, supply complete JSONL records for the interval on stdin with `-`.
+The tool outputs aggregates only. Smoke sessions prefixed `ee-smoke-` and
+marked probes are excluded. The scope digest comes from the brain's configured
+user. Analyze independent installations separately.
+
+Pair on scope, normalized runtime, session and tool-use ID. Require the tool and
+input hash to agree. Quarantine contradictory records and collapse identical
+retries. Never attribute a result by timestamps or the shared suggestions file.
+The session count includes only rows with usable keys.
+
+* uniqueJoinRate divides unambiguous pairs by all keys with both events.
+* coverage also includes unmatched pre calls and pre rows with missing keys in
+  the denominator. Old logs can dominate this metric after an upgrade.
+* strictCoverage counts explicit ok or fail outcomes among unambiguous pairs.
+  Text-only results stay unknown. A zero exit code cannot establish hint quality.
+* withResult counts paired server search results. Inspect client risk_gate
+  decisions separately. A server result cannot prove display or acceptance.
+
+The search log omits read-only shortcuts, holdout control and aborted requests.
+The noPre count can therefore include expected skips as well as dropped telemetry.
+
+### Project-scoped PreToolUse baseline
+
+Set EXPERIENCE_PRETOOL_SAMPLE=v1 on the brain to add a bounded candidate
+snapshot to eligible search_done records. Unset it to stop recording. This
+uses the serving request's existing search scores. It makes no second embedding
+call, emits no additional lesson, and does not persist vectors or solution
+text in the snapshot. The surrounding activity record still contains its
+existing query and session fields. Keep all logs and review files private.
+
+Each sample contains at most 16 primary candidates after scope, relevance,
+noise, confidence and integrity checks, before the display-score floor and
+budget. The current retrieval allocation is 2 + 3 + 10, so 15 is the practical
+maximum with dense search alone. Lexical-only and graph-only candidates are
+excluded. Each ref is the first 32 hex digits of SHA-256 of the JSON array
+[scope digest, canonical project, collection, full point ID, sanitized solution].
+A changed solution invalidates the previous ref. Resolve references only inside
+the owning project against authorized data. A ref grants no read access.
+
+Run on the log owner, passing the same immutable input files for each step.
+
+```sh
+node tools/exp-pretool-baseline.js activity.jsonl
+node tools/exp-pretool-baseline.js --review activity.jsonl
+node tools/exp-pretool-baseline.js --labels reviewed.jsonl activity.jsonl
+```
+
+The reader counts malformed activity records and skips them. Invalid label files
+stop the evaluation. The blind review index is JSONL. Keep caseId and add split (train, validation or
+test) and expected (the independently verified ref, NO_HINT or UNKNOWN). Match
+a case to its original action by timestamp and session on the owning machine.
+Reviewers need the action and authorized source lessons, not just the refs.
+Do not show the original decision or scores to reviewers. Use UNKNOWN when
+evidence is incomplete. A correct ref absent from the pool is a retrieval miss.
+Never assign NO_HINT merely because the pool is empty or an action succeeded.
+Use separate sessions and non-overlapping time windows for the three folds.
+
+Observed measures the actual first line. OUT_OF_POOL cases are counted and
+excluded from paired metrics. Cosine and effective are diagnostic top-one
+rankings on the same frozen pool and abstain on empty pools. They may have
+different coverage from observed. Compare them at matched coverage before
+making deployment decisions. Precision is correct choices divided by choices
+made. Recall is positive cases with the expected ref available divided by all
+positive cases. No-hint error is the fraction of independently labeled silent
+cases that received a recommendation. Undefined ratios are null. These
+measurements cannot establish the causal effect of a recommendation.
+
+### PreToolUse coverage and QKV rollout plan
+
+The first 438 sampled calls came from three sessions and had empty project
+pools. This counts calls with tracing enabled, including engineering work on
+the engine. It cannot tell us how many actions deserved advice.
+
+1. **Locate losses.** Compare retrieved, ranked, relevance failures,
+   noiseRemoved, formatInput and confidenceRejected by project, session and
+   tool. In new samples, preToolSample.counts.localCommand and localFile count
+   recoveries at the relevance gate only. A direct local test or build command
+   or an unresolved file inside the matching checkout can qualify for later
+   checks. This evidence alone gives no hit or negative vote. File checks are
+   lexical because the caller's filesystem is remote. The remaining counters
+   identify integrity rejections and missing or conflicting project tags.
+   scoreRejected can overlap those counts. Missing counters mean older data.
+2. **Test retrieval offline.** For independently reviewed misses, compare
+   today's pool with a dedicated same-project search at depths 8, 16 and 32.
+   Keep access, exclusions, safety and noise gates fixed. Measure expected
+   lesson recall, empty pools and p95 cost. Separate missing knowledge from
+   missed retrieval. Add reviewed lessons only where the corpus lacks one.
+3. **Build the evaluation set.** Start with 100–200 reviewed actions from
+   at least 20 independent sessions. Include silence and difficult negatives.
+   Use public trajectories for offline failure patterns, with unseen tasks
+   and repositories held out. Keep production labels and public labels separate.
+4. **Rank in shadow.** On identical frozen pools, compare cosine, effective
+   score, QK alone and QKV with abstention. Require better precision at matched
+   coverage without higher false alerts on silent cases, zero scope leaks
+   and a proposed p95 ranking overhead of at most 20 ms. Defer if uncertain.
+5. **Measure prevention.** Randomize by session against the current policy
+   and a no-hint control after checking power. Track independently confirmed
+   repeat failures, retries and completion. Keep unknown outcomes separate.
+   Roll back on cross-project exposure or higher noise.
+
+### Project retrieval experiment
+
+When both `EXPERIENCE_PRETOOL_SAMPLE=v1` and `EXPERIENCE_PROJECT_SHADOW=v1` are set,
+sampled PreToolUse requests also query T1 and T2 for the exact current project under
+the serving user and language filters. Each tier contributes one top-32 query.
+The two queries run in parallel with serving search and share a 50 ms search deadline.
+A probe bypasses the shared Qdrant health cache and FileStore. Unset the second flag to stop it.
+
+Use only `search_done.projectShadow.status=ok` for coverage and report timeout, cancelled,
+unavailable and invalid counts separately. `searchMs` measures the remote work and `rankMs`
+measures the additional local work. At each per-tier prefix of 8, 16 and 32, `retrieved`
+counts points with consistent project tags, `eligible` counts those passing all gates
+except the similarity floor, and `aboveFloor` also requires that floor. `added` and
+`addedAboveFloor` count distinct collection and ID pairs absent from the primary
+eligible pool before display budgets. The experiment records counts only. It cannot
+display a suggestion or credit a hit. Coverage alone does not establish usefulness.
+
+A legacy pre-hook inference is marked by `runtimeEvidence=legacy_tool_id`.
+Keep `outcomeEvidence=text_only` unknown for Codex Bash even when stdout looks like JSON.

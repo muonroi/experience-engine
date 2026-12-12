@@ -362,6 +362,7 @@ THIN_SAFE_SRC=(
   config.js
   risk-triggers.js
   pretool-risk.js
+  tool-outcome.js
   surface-trigger.js
   signal-detector.js
   profile-model.js

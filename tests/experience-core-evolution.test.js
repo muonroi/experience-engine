@@ -537,3 +537,12 @@ test('scope votes narrow only known foreign contexts and survive evolution', asy
   assert.deepEqual(stored.scope, before.scope);
   assert.deepEqual(stored.noiseReasonCounts, { wrong_repo: 5 });
 });
+
+test('ordinary touch confirms usage but cannot create a held-out observation', () => {
+  const { applyHitUpdateWithContext } = require('../.experience/src/hittrack');
+  const point = { principle: 'P', tier: 0 };
+  applyHitUpdateWithContext({ projectSlug: 'repo', sourceSession: 'holdout:fake:id' })(point);
+  assert.equal(point.hitCount, 1);
+  assert.deepEqual(point.confirmedProjects, ['repo']);
+  assert.equal(point.novelCaseEvidence?.holdoutTestedCount || 0, 0);
+});

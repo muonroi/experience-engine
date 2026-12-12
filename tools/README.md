@@ -31,16 +31,32 @@ Defaults:
 ## exp-holdout-harness.js
 
 Run explicit seed-vs-holdout replay suites against principle candidates and
-optionally write real novel-case proof evidence back into `novelCaseEvidence`.
+optionally record retrieval checks in `novelCaseEvidence`. Each suite has
+distinct seed and held-out examples. Include unrelated or already-correct
+examples in `controls` and set `maxFpr` to a fraction in [0, 1). Text reused
+across examples after normalization is rejected. Review paraphrases and
+source independence manually. Only the merged top K can count as a match.
+
+On explicit apply, the final observation stores the completed suite under
+`suitesV1`. Replaying a named suite replaces that snapshot. Each principle
+keeps up to 100 recent suites. Zero-hit suites count in the denominator.
+Pass requires a hit in a controlled suite within that suite's false-alert
+limit. Uncontrolled suites contribute descriptive counts only. Historical
+counters may include implicit touches and are reported separately. No
+migration or retroactive pass is inferred. A retrieval pass alone does
+not establish prevented mistakes or natural use in another repository.
+
+For the independent public-data study, see
+[editor failure study](../experiments/ee-trajectories/README.md).
 
 ### Usage
 
 ```bash
 # Evaluate a fixture without mutating evidence
-node tools/exp-holdout-harness.js --fixture ./fixtures/holdout.json
+node tools/exp-holdout-harness.js --fixture ./fixtures/holdout/rerun-loop-family.json
 
 # Replay and write holdout tested/matched counts back to the target principle
-node tools/exp-holdout-harness.js --fixture ./fixtures/holdout.json --apply --json
+node tools/exp-holdout-harness.js --fixture ./fixtures/holdout/rerun-loop-family.json --apply --json
 
 # Run every curated fixture suite in the repo
 node tools/exp-holdout-harness.js --fixture ./fixtures/holdout --json

@@ -101,3 +101,36 @@ test('runHarness evaluates seed and holdout cases and records holdout outcomes w
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('holdout cannot repeat the training example or a control', () => {
+  const base = {principleId:'p',seed:[{text:'Prior example!'}],holdout:[{text:'PRIOR   example'}]};
+  assert.throws(()=>normalizeSuite(base,[]),/duplicate/i);
+  assert.throws(()=>normalizeSuite({...base,holdout:[{text:'new'}],controls:[{text:'new'}],maxFpr:0},[]),/duplicate/i);
+  assert.throws(()=>normalizeSuite({...base,holdout:[{text:'new'}],controls:[{text:'other'}]},[]),/maxFpr/);
+});
+
+test('whole-suite controls, strict topK, and latest verdict on replay', async () => {
+  const {evaluateSuite} = require('../../tools/exp-holdout-harness');
+  const {recordHoldoutOutcomeOnData} = require('../../.experience/src/hittrack');
+  const {computeNovelProofStats} = require('../../tools/exp-gates');
+  const point={principle:'P',tier:0};
+  const suite={name:'family',principleId:'p',seed:[{text:'seed'}],holdout:[{text:'new'}],
+    controls:[{text:'control'}], maxFpr:0};
+  const args={apply:true,collections:['experience-principles'],topK:1,threshold:0.5};
+  const stats=()=>computeNovelProofStats([{payload:{json:JSON.stringify(point)}}]);
+  let falsePositive=false;
+  const deps={
+    getEmbeddingRaw:async text=>[Number(text==='control')],
+    searchCollection:async (_c,v)=>v[0] && !falsePositive
+      ? [{id:'other',score:.99},{id:'p',score:.88}] : [{id:'p',score:.88}],
+    recordHoldoutOutcome:async (_,__,outcome)=>recordHoldoutOutcomeOnData(point,outcome),
+  };
+  const first=await evaluateSuite(suite,args,deps);
+  assert.equal(first.controls.falseAlerts,0);
+  assert.equal(stats().pass,true);
+  falsePositive=true;
+  await evaluateSuite(suite,args,deps);
+  assert.equal(stats().pass,false);
+  assert.equal(stats().holdoutTested,1);
+  assert.equal(stats().falseAlerts,1);
+});

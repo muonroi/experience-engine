@@ -117,3 +117,9 @@ test('thin installs ship the PreToolUse decision helper', () => {
   assert.match(require('node:fs').readFileSync(require.resolve('../.experience/setup-thin-client.sh'), 'utf8'),
     /THIN_SAFE_SRC=\([^)]*\bpretool-risk\.js\b/);
 });
+
+test('both thin installers include the standalone tool outcome classifier', () => {
+  assert.ok(init.THIN_SAFE_SRC.includes('tool-outcome.js'));
+  assert.match(require('node:fs').readFileSync(require.resolve('../.experience/setup-thin-client.sh'), 'utf8'),
+    /THIN_SAFE_SRC=\([^)]*\btool-outcome\.js\b/);
+});

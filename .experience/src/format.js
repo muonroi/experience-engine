@@ -96,6 +96,7 @@ function formatPoints(points, opts = {}) {
 
     const { isSafePayload } = require('./security-filter');
     if (!isSafePayload(exp)) {
+      opts.onReject?.('unsafe');
       log('warn', 'security_filter_blocked_point', { id: point.id });
       continue;
     }
@@ -120,25 +121,32 @@ function formatPoints(points, opts = {}) {
     // the min threshold, surfacing it as 💡 [Suggestion] tells the agent the
     // opposite of what the score actually says.
     const mss = getMinSearchScore();
-    if (!skipSearchScoreGate && !point._probationaryT2 && displayScore < mss) {
+    const belowFloor = !skipSearchScoreGate && !point._probationaryT2 && displayScore < mss;
+    if (belowFloor) {
       if (opts.preTool) opts.preTool.scoreRejected++;
       log('debug', 'format_point_rejected', {
         reason: 'score_below_min_search',
         displayScore: Number(displayScore.toFixed(3)),
         minSearchScore: mss,
       });
-      continue;
+      // A sampled point still has to pass all integrity gates before it
+      // can enter the offline candidate pool. Never render it below floor.
+      if (!opts.onCandidate) continue;
     } // GATE 2: search relevance (separate from confidence quality)
     // Probationary entries are intentionally low-confidence (new, untested),
     // but never surface if score is clearly negative — that's a stronger
     // signal than "untested": penalties exceeded similarity, meaning the
     // candidate is actively misaligned with the query.
-    if (point._probationaryT2 && displayScore < 0) continue;
+    if (point._probationaryT2 && displayScore < 0) {
+      opts.onReject?.('negative');
+      continue;
+    }
     // HARD GATE A: superseded entries must never surface.
     // The -0.15 score penalty is too weak: a 0.80-cosine match still passes
     // minSearchScore after penalty, so we explicitly drop these regardless
     // of score. They will be physically deleted by evolve Step 4d.
     if (exp.superseded === true) {
+      opts.onReject?.('superseded');
       log('debug', 'format_point_rejected', {
         reason: 'superseded',
         confidence: exp.confidence,
@@ -150,6 +158,7 @@ function formatPoints(points, opts = {}) {
     // must stop firing regardless of cosine similarity. ignorePenalty caps
     // at -0.30 which cannot defeat a 0.80+ cosine, so we need a hard cut.
     if ((exp.ignoreCount || 0) >= 20 && (exp.hitCount || 0) === 0) {
+      opts.onReject?.('permanentNoise');
       log('debug', 'format_point_rejected', {
         reason: 'permanent_noise',
         ignoreCount: exp.ignoreCount,
@@ -163,12 +172,15 @@ function formatPoints(points, opts = {}) {
     // where an agent reports the same hint as noise repeatedly because the
     // feedback signal hasn't yet decayed into the score.
     if ((exp.irrelevantCount || 0) >= 3) {
+      opts.onReject?.('irrelevant');
       log('debug', 'format_point_rejected', {
         reason: 'irrelevant_threshold',
         irrelevantCount: exp.irrelevantCount,
       });
       continue;
     }
+    if (opts.onCandidate) opts.onCandidate(point, exp);
+    if (belowFloor) continue;
     let line;
     if (point._probationaryT2) {
       line = `💡 [Probationary Suggestion (${displayScore.toFixed(2)})]: ${exp.solution}`;

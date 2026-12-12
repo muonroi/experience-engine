@@ -9,6 +9,7 @@ const { error, json, readBody, slog } = require('../http');
 const { QDRANT_BASE, RUNTIME_JUDGE_WORKER_PATH, TMP_DIR, deriveCallerMeta, loadExperienceCore, qdrantHeaders } = require('../config');
 const { KNOWN_COLLECTIONS } = require('./knowledge');
 const toolOutcome = require('../../.experience/src/tool-outcome');
+const { getExpUser } = require('../../.experience/src/config');
 const experimentLog = require('../../.experience/src/experiment');
 
 async function handleIntercept(req, res) {
@@ -44,9 +45,10 @@ async function handleIntercept(req, res) {
 
   // skipRoute=true lets latency-sensitive callers (e.g. CLI hook fast-path)
   // bypass the model-routing side-effect of intercept and only get suggestions.
-  // toolUseId / hookEvent only label the experiment's exposure event.
+  // Call labels are for observation only, never for retrieval or authorization.
   const options = {
     skipRoute: !!body.skipRoute,
+    ...(typeof body.runtime === 'string' && body.runtime ? { runtime: body.runtime } : {}),
     ...(typeof body.toolUseId === 'string' && body.toolUseId ? { toolUseId: body.toolUseId } : {}),
     ...(typeof body.hookEvent === 'string' && body.hookEvent ? { hookEvent: body.hookEvent } : {}),
   };
@@ -172,7 +174,7 @@ function buildPostToolOutcome(body, toolName, toolInput, toolOutput) {
     hookEvent,
     toolUseId: typeof body.toolUseId === 'string' && body.toolUseId ? body.toolUseId : null,
     inputHash: toolOutcome.inputHash(toolName, toolInput),
-    failure: toolOutcome.classifyToolFailure({ hookEvent, toolName, toolResponse: toolOutput, runtime }),
+    ...toolOutcome.strictOutcome({ hookEvent, toolName, toolResponse: body.toolOutput ?? toolOutput, runtime, exitCode: body.exitCode }),
     clientTs: typeof body.clientTs === 'string' ? body.clientTs : null,
     runtime,
   };
@@ -213,10 +215,12 @@ async function handlePostTool(req, res) {
   if (typeof activityLog === 'function') {
     activityLog({
       op: 'posttool',
+      callScope: toolOutcome.callScope(getExpUser()),
       tool: toolName,
       surfacedCount: surfacedIds.length,
       toolOutcome: legacyOutcome,
       failure: outcome.failure,
+      outcomeEvidence: outcome.outcomeEvidence,
       inputHash: outcome.inputHash,
       toolUseId: outcome.toolUseId,
       hookEvent: outcome.hookEvent,

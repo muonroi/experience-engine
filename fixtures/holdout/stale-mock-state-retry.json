@@ -26,6 +26,17 @@
           "text": "A reused stub cache polluted the next request in a retry flow, making the later assertion fail even though the handler logic was correct.",
           "projectSlug": "experience-engine"
         }
+      ],
+      "maxFpr": 0,
+      "controls": [
+        {
+          "id": "negative-0",
+          "text": "The stub resets before every request and the second request correctly returns a validation error."
+        },
+        {
+          "id": "negative-1",
+          "text": "The integration test uses a real service with no test double and the connection timed out."
+        }
       ]
     }
   ]

@@ -193,33 +193,42 @@ function computePrincipleQualityStats(points) {
 
 function computeNovelProofStats(points) {
   const stats = {
-    principlesWithNovelHit: 0,
-    holdoutMatched: 0,
-    holdoutTested: 0,
-    legacyNovelHits: 0,
+    principlesWithNovelHit: 0, holdoutMatched: 0, holdoutTested: 0,
+    legacyNovelHits: 0, legacyTested: 0, falseAlerts: 0, controls: 0,
+    unverifiedSuites: 0,
   };
+  const count = n => Number.isSafeInteger(n) && n >= 0;
   for (const point of points) {
-    let data = {};
-    try { data = JSON.parse(point.payload?.json || '{}'); } catch { /* malformed payload — treat as empty */ }
+    let data;
+    try { data = JSON.parse(point.payload?.json || '{}') || {}; } catch { continue; }
     const evidence = data.novelCaseEvidence || {};
-    const holdoutMatched = Number(evidence.holdoutMatchedCount) || 0;
-    const holdoutTested = Number(evidence.holdoutTestedCount) || 0;
-    if (holdoutMatched > 0) {
-      stats.principlesWithNovelHit++;
-      stats.holdoutMatched += holdoutMatched;
-      stats.holdoutTested += Math.max(holdoutTested, holdoutMatched);
-      continue;
-    }
-    const legacyNovel = (data.hitCount || 0) > 0 || (Array.isArray(data.confirmedProjects) && data.confirmedProjects.length >= 2);
-    if (legacyNovel) {
-      stats.principlesWithNovelHit++;
+    if (count(evidence.holdoutTestedCount)) stats.legacyTested += evidence.holdoutTestedCount;
+    if (evidence.holdoutMatchedCount > 0 || data.hitCount > 0 ||
+        (Array.isArray(data.confirmedProjects) && data.confirmedProjects.length >= 2)) {
       stats.legacyNovelHits++;
     }
+    let passed = false;
+    const snapshots = Array.isArray(evidence.suitesV1) ? evidence.suitesV1 : [];
+    const latest = new Map(snapshots.filter(s => typeof s?.name === 'string' && s.name.trim()).map(s => [s.name,s]));
+    for (const s of latest.values()) {
+      if (![s.matched,s.tested,s.controls,s.falseAlerts].every(count) ||
+          !s.tested || s.matched > s.tested || s.falseAlerts > s.controls) continue;
+      // Include suites with zero hits in the denominator.
+      stats.holdoutTested += s.tested;
+      stats.holdoutMatched += s.matched;
+      stats.controls += s.controls;
+      stats.falseAlerts += s.falseAlerts;
+      if (!s.controls || !Number.isFinite(s.maxFpr) || s.maxFpr < 0 || s.maxFpr >= 1) {
+        stats.unverifiedSuites++;
+        continue;
+      }
+      if (s.matched && s.falseAlerts / s.controls <= s.maxFpr) passed = true;
+    }
+    if (passed) stats.principlesWithNovelHit++;
   }
   stats.pass = stats.principlesWithNovelHit > 0;
   stats.holdoutMatchRate = stats.holdoutTested > 0
-    ? Math.round((stats.holdoutMatched / stats.holdoutTested) * 100)
-    : 0;
+    ? Math.round((stats.holdoutMatched / stats.holdoutTested) * 100) : 0;
   return stats;
 }
 
@@ -552,9 +561,9 @@ async function checkGates(options = {}) {
     name: '9. Novel coverage',
     target: '>= 1 principle matches unseen case',
     actual: novelProof.pass
-      ? `${novelProof.principlesWithNovelHit} principle(s) with novel-case evidence (${novelProof.holdoutMatched}/${novelProof.holdoutTested || novelProof.holdoutMatched} holdout matches${novelProof.legacyNovelHits ? `, ${novelProof.legacyNovelHits} legacy fallback` : ''})`
+      ? `${novelProof.principlesWithNovelHit} principle(s) with novel-case evidence (${novelProof.holdoutMatched}/${novelProof.holdoutTested || novelProof.holdoutMatched} holdout matches, ${novelProof.falseAlerts}/${novelProof.controls} false alerts)`
       : principleLikePoints.length > 0
-        ? 'Principles exist but 0 novel-case evidence yet'
+        ? 'No controlled holdout met its false-alert limit'
         : 'No principles yet',
     pass: novelProof.pass,
     must: true
@@ -600,7 +609,7 @@ async function checkGates(options = {}) {
     actual: novelProof.pass
       ? `YES — ${novelProof.principlesWithNovelHit} principle(s) carry novel-case evidence (${novelProof.holdoutMatched}/${novelProof.holdoutTested || novelProof.holdoutMatched} holdout matches)`
       : t0Count > 0 || probationary.length > 0
-        ? 'Partial — principles exist, but holdout evidence is still missing'
+        ? 'No passing controlled holdout'
         : 'NO — no principles yet',
     pass: novelProof.pass
   });
@@ -649,6 +658,11 @@ async function checkGates(options = {}) {
     principles_with_novel_hit: novelProof.principlesWithNovelHit,
     holdout_matched: novelProof.holdoutMatched,
     holdout_tested: novelProof.holdoutTested,
+    holdout_match_rate: novelProof.holdoutMatchRate,
+    holdout_controls: novelProof.controls,
+    holdout_false_alerts: novelProof.falseAlerts,
+    holdout_unverified_suites: novelProof.unverifiedSuites,
+    legacy_tested_including_touches: novelProof.legacyTested,
     total_extractions: totalStored,
     live_organic_extractions: organicStats.qualityOrganic,
     total_intercepts_week: interceptEvents.length,

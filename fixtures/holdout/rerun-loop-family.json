@@ -26,6 +26,17 @@
           "text": "An end-to-end scenario was retried with identical inputs after a failure, masking the root problem instead of testing a new fix.",
           "projectSlug": "experience-engine"
         }
+      ],
+      "maxFpr": 0,
+      "controls": [
+        {
+          "id": "negative-0",
+          "text": "A developer changed the build flags and reran the test to check the fix."
+        },
+        {
+          "id": "negative-1",
+          "text": "The test suite intentionally repeats a randomized scenario with a different seed each time."
+        }
       ]
     }
   ]

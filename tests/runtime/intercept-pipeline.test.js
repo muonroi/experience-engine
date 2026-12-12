@@ -534,3 +534,56 @@ test('project hint replaces an unresolved cwd only for an action in that checkou
   assert.equal(check('node --test', { ...here, project_slug: 'users/me' }).reason, 'wrong_repo');
   assert.equal(check('node --test', { ...here, cwd: '/Users/me/Personal/Core/different' }).reason, 'wrong_repo');
 });
+
+test('local command evidence survives query compression without inventing a hit', () => {
+  const { assessHintUsage } = require(path.join(__srcdir, 'src/intercept'));
+  const cwd = '/Users/me/Personal/Core/experience-engine';
+  const meta = { cwd, project_slug: 'experience-engine' };
+  const check = (command, lang = 'JavaScript', overrides = {}) => assessHintUsage(
+    { projectSlug: meta.project_slug, scope: { lang } }, 'Bash', { command }, { ...meta, ...overrides });
+  for (const command of ['npm test', 'npm run build', 'npx vitest run', 'yarn test', 'pnpm test']) {
+    const result = check(command);
+    assert.equal(result.eligible, true, command);
+    assert.equal(result.touched, false, command);
+  }
+  assert.equal(check('python -m pytest', 'Python').eligible, true);
+  for (const command of ['cd ../other && npm test', 'ssh host npm test', 'echo npm test', 'npm --prefix ../other test',
+    'npm test && ssh host', 'npm test -- --cwd /tmp', 'git status', 'python -m pytest', 'npm test\ncd elsewhere']) {
+    assert.ok(!check(command).eligible, command);
+  }
+  assert.ok(!check('npm test', 'JavaScript', { cwd: '/repos/other' }).eligible);
+  assert.ok(!check('npm test', 'JavaScript', { project_slug: null }).eligible);
+  assert.ok(!check('npm test', 'Python').eligible);
+});
+
+test('only unresolved local file targets can inherit the verified checkout', () => {
+  const { assessHintUsage } = require(path.join(__srcdir, 'src/intercept'));
+  const cwd = '/Users/me/Personal/Core/experience-engine';
+  const meta = { cwd, project_slug: 'experience-engine' };
+  const check = (file_path, overrides = {}) => assessHintUsage(
+    { projectSlug: meta.project_slug, scope: { lang: 'JavaScript' } }, 'Edit', { file_path }, { ...meta, ...overrides });
+  for (const file of ['index.js', 'src/index.js', './src/index.js', cwd + '/experiments/demo.js']) {
+    const result = check(file);
+    assert.equal(result.eligible, true, file);
+    assert.equal(result.touched, false);
+  }
+  for (const file of [cwd + '-other/index.js', '../other/index.js', cwd + '/../other/a.js', '/repos/other/src/file.js',
+    '/tmp/demo.js', '~/other/a.js', 'C:/other/file.js', cwd + '/other/src/app.js']) {
+    assert.equal(check(file).reason, 'wrong_repo', file);
+  }
+  assert.ok(!check('src/index.js', { cwd: '/repos/other' }).eligible);
+  assert.ok(!check('src/index.js', { cwd: '/repos/other/experience-engine' }).eligible);
+  assert.equal(check('lib/demo.py').reason, 'wrong_language');
+});
+
+test('recovered eligibility neither rewards nor penalizes a pending hint', async () => {
+  const { reconcilePendingHints } = require(path.join(__srcdir, 'src/intercept'));
+  const meta = { cwd: '/Users/me/Personal/Core/experience-engine', project_slug: 'experience-engine', sourceSession: 'test-local-neutral' };
+  const surface = { collection: 'experience-behavioral', id: 'neutral', scope: { lang: 'JavaScript', project_slug: meta.project_slug } };
+  for (const [tool, input] of [['Bash', { command: 'npm test' }], ['Edit', { file_path: 'lib/index.js' }]]) {
+    const result = await reconcilePendingHints([surface], tool, input, meta);
+    assert.equal(result.pending.find(p => p.id === surface.id)?.count, 0);
+    assert.deepEqual(result.touched, []);
+    assert.deepEqual(result.implicitUnused, []);
+  }
+});

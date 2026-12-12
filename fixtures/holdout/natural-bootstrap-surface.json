@@ -26,6 +26,17 @@
           "text": "The standard bootstrap path failed to surface a new lesson in time, which pushed the run into a debug-only forced route.",
           "projectSlug": "experience-engine"
         }
+      ],
+      "maxFpr": 0,
+      "controls": [
+        {
+          "id": "negative-0",
+          "text": "The developer deliberately requested an exact item by ID during an audit."
+        },
+        {
+          "id": "negative-1",
+          "text": "The default lookup returned a relevant new rule without manual intervention."
+        }
       ]
     }
   ]
