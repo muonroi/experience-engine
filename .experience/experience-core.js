@@ -699,6 +699,15 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
       };
     }
   }
+  /**
+   * @type {{
+   *   suggestions: string | null, surfacedIds: typeof shownSurfacedMeta,
+   *   route: typeof routeResult | null, experiment?: typeof experimentMarker,
+   *   confidenceShadow?: ReturnType<typeof recallSummary>,
+   *   confidenceBaseline?: ReturnType<typeof recallSummary>,
+   *   displayedPrimary?: ReturnType<typeof recallSummary>['top5']
+   * }}
+   */
   const result = { suggestions, surfacedIds: shownSurfacedMeta, route: routeResult || null, ...(experimentMarker ? { experiment: experimentMarker } : {}) };
   if (recallMode && options.collectDisplayOrder) {
     if (confidenceShadow) result.confidenceShadow = confidenceShadow;

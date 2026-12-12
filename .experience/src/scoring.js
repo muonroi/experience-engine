@@ -147,6 +147,7 @@ function betaConfidence(data, ctx, pointId = null) {
  * THE confidence predicate of the passive path — formatPoints and the surfaced
  * filter (which feeds recordSurface) used to carry two copies of it. Only this
  * predicate is unified; the other gates stay where they are.
+ * @returns {{pass: boolean, value: number | null, mode: string, theta?: number, mean?: number}}
  */
 function confidenceGateDecision(point, data, ctx) {
   if (point && point._probationaryT2) return { pass: true, value: null, mode: 'probationary' };
