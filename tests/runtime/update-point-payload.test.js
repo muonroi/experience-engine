@@ -170,7 +170,7 @@ describe('recordFeedback delegates to updatePointPayload', () => {
     assert.strictEqual(dataA.ignoreCount, dataB.ignoreCount, 'ignoreCount should match incrementIgnoreCount result');
   });
 
-  it('recordFeedback(coll, id, "IRRELEVANT", reason) increments irrelevant tracking', async () => {
+  it('recordFeedback(coll, id, "IRRELEVANT", reason) records scope mismatch without global penalty', async () => {
     const coll = `${TEST_COLL_PREFIX}-fb-irrelevant`;
     const idA = 'feedback-irrelevant-001';
     writeTestStore(coll, [makeTestEntry(idA, { hitCount: 0, ignoreCount: 0, irrelevantCount: 0 })]);
@@ -181,9 +181,9 @@ describe('recordFeedback delegates to updatePointPayload', () => {
     const entryA = entries.find(e => e.id === idA);
     const dataA = JSON.parse(entryA.payload.json);
 
-    assert.strictEqual(dataA.irrelevantCount, 1, 'irrelevantCount should increment');
+    assert.strictEqual(dataA.irrelevantCount, 0, 'no global penalty');
     assert.strictEqual(dataA.lastNoiseReason, 'wrong_repo', 'lastNoiseReason should be stored');
-    assert.strictEqual(dataA.noiseReasonCounts.wrong_repo, 1, 'noise reason count should increment');
+    assert.strictEqual(dataA.scopeNoiseCounts.wrong_repo, 1, 'noise reason count should increment');
     assert.strictEqual(dataA.lastNoiseSource, 'manual', 'manual source should be stored');
     assert.strictEqual(dataA.noiseSourceCounts.manual, 1, 'manual source count should increment');
     assert.ok(dataA.lastNoiseAt, 'lastNoiseAt should be stored');
@@ -193,15 +193,15 @@ describe('recordFeedback delegates to updatePointPayload', () => {
     const data = { unusedCount: 0, irrelevantCount: 0 };
     applyNoiseDispositionData('unused', 'implicit-posttool', 'wrong_language', { countIrrelevant: true })(data);
 
-    assert.strictEqual(data.unusedCount, 1, 'unusedCount should increment');
-    assert.strictEqual(data.irrelevantCount, 1, 'irrelevantCount should increment for deterministic noise');
+    assert.strictEqual(data.unusedCount, 0, 'no global unused penalty');
+    assert.strictEqual(data.irrelevantCount, 0, 'no global penalty for deterministic noise');
     assert.strictEqual(data.lastNoiseReason, 'wrong_language', 'reason should be stored');
-    assert.strictEqual(data.noiseReasonCounts.wrong_language, 1, 'reason count should increment');
+    assert.strictEqual(data.scopeNoiseCounts.wrong_language, 1, 'reason count should increment');
     assert.strictEqual(data.lastNoiseSource, 'implicit-posttool', 'source should be stored');
     assert.strictEqual(data.noiseSourceCounts['implicit-posttool'], 1, 'source count should increment');
   });
 
-  it('pending no-touch wrong_language increments unused and irrelevant counters', async () => {
+  it('pending no-touch wrong_language preserves global counters', async () => {
     const coll = `${TEST_COLL_PREFIX}-pending-wrong-language`;
     const id = 'pending-wrong-language-001';
     writeTestStore(coll, [makeTestEntry(id, { unusedCount: 0, irrelevantCount: 0 })]);
@@ -221,9 +221,9 @@ describe('recordFeedback delegates to updatePointPayload', () => {
     assert.strictEqual(result.implicitUnused.length, 1, 'third no-touch should record implicit unused');
     assert.strictEqual(result.implicitUnused[0].reason, 'wrong_language');
     const data = JSON.parse(readTestStore(coll).find(e => e.id === id).payload.json);
-    assert.strictEqual(data.unusedCount, 1, 'unusedCount should increment');
-    assert.strictEqual(data.irrelevantCount, 1, 'irrelevantCount should increment');
-    assert.strictEqual(data.noiseReasonCounts.wrong_language, 1, 'wrong_language count should increment');
+    assert.strictEqual(data.unusedCount, 0, 'no global unused penalty');
+    assert.strictEqual(data.irrelevantCount, 0, 'no global penalty');
+    assert.strictEqual(data.scopeNoiseCounts.wrong_language, 1, 'wrong_language count should increment');
     assert.strictEqual(data.noiseSourceCounts['implicit-posttool'], 1, 'implicit-posttool source count should increment');
   });
 
@@ -256,9 +256,22 @@ describe('recordFeedback delegates to updatePointPayload', () => {
     const entries = readTestStore(coll);
     const wrongRepoData = JSON.parse(entries.find(e => e.id === wrongRepoId).payload.json);
     const wrongTaskData = JSON.parse(entries.find(e => e.id === wrongTaskId).payload.json);
-    assert.strictEqual(wrongRepoData.noiseReasonCounts.wrong_repo, 1, 'wrong_repo count should increment');
+    assert.strictEqual(wrongRepoData.scopeNoiseCounts.wrong_repo, 1, 'wrong_repo count should increment');
     assert.strictEqual(wrongTaskData.noiseReasonCounts.wrong_task, 1, 'wrong_task count should increment');
     assert.strictEqual(wrongRepoData.noiseSourceCounts['prompt-stale'], 1, 'prompt-stale source should increment');
     assert.strictEqual(wrongTaskData.noiseSourceCounts['prompt-stale'], 1, 'prompt-stale source should increment');
   });
+});
+
+it('missing scope and own-project votes never exclude the owner or create global debt', () => {
+  const data = { scope: { project_slug: 'repo-a' }, irrelevantCount: 1 };
+  for (const project_slug of [null, null, null, 'repo-a', 'repo-a', 'repo-a']) {
+    applyNoiseDispositionData('irrelevant', 'manual', 'wrong_repo', { callerContext: { project_slug } })(data);
+  }
+  assert.deepEqual(data.scope, { project_slug: 'repo-a' });
+  assert.equal(data.irrelevantCount, 1);
+  assert.equal(data.noiseReasonCounts, undefined);
+  applyNoiseDispositionData('irrelevant', 'manual', 'stale_rule')(data);
+  assert.equal(data.irrelevantCount, 2);
+  assert.equal(data.noiseReasonCounts.stale_rule, 1);
 });

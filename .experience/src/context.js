@@ -873,7 +873,7 @@ function detectUserCorrections(lines) {
       if (f) corrFiles.push(f);
     }
     // Extract structured evidence from the agent action the user is correcting
-    const agentAction = before.length ? before[before.length - 1] : null;
+    const agentAction = before.slice().reverse().find(isMutatingTranscriptToolCall);
     const parsedAction = agentAction ? parseTranscriptToolCall(agentAction) : null;
     const actionEvidence = {};
     if (parsedAction) {
@@ -915,6 +915,34 @@ function detectUserCorrections(lines) {
 //  Main: detectExperience (replaces detectMistakes)
 // ============================================================
 
+// muonroi-cli serializes role blocks separated by a blank line. Translate
+// only its labelled records. Keep multiline content inside the same role.
+function normalizeCliTranscript(text) {
+  const lines = [];
+  for (const block of text.split(/\r?\n\r?\n(?=\[(?:Tool call|Tool result(?: from [^\]\r\n]+)?|User|Assistant response|System|Previous summary)\]:)/)) {
+    const m = block.match(/^\[([^\]\r\n]+)\]:\s*([\s\S]*)$/);
+    if (!m) continue;
+    const body = m[2].replace(/[\r\n]+/g, ' ');
+    if (m[1] === 'User') lines.push('User: ' + body);
+    else if (m[1] === 'Assistant response') lines.push('Assistant: ' + body);
+    else if (/^Tool result(?: from .+)?$/.test(m[1])) lines.push('ToolOutput: ' + body);
+    else if (m[1] === 'Tool call') {
+      for (const call of body.split(/\);\s+(?=[\w.-]+\()/)) {
+        const parsed = call.match(/^([\w.-]+)\((.*)$/);
+        if (!parsed) continue;
+        const args = parsed[2].replace(/\)$/, '');
+        const arg = args.match(/(?:^|, )(?:command|cmd|path|file_path)=("(?:[^"\\]|\\.)*")/);
+        let summary = args;
+        if (arg) {
+          try { summary = JSON.parse(arg[1]).replace(/[\r\n]+/g, ' '); } catch { /* retain compact arguments */ }
+        }
+        lines.push('ToolCall ' + parsed[1] + ': ' + summary);
+      }
+    }
+  }
+  return lines.join('\n');
+}
+
 function detectExperience(transcript) {
   const lines = transcript.split('\n');
   const events = parseToolEvents(lines);
@@ -935,6 +963,7 @@ function detectMistakes(transcript) {
 }
 
 module.exports = {
+  normalizeCliTranscript,
   detectTranscriptDomain,
   normalizeExtractText, isPlaceholderExtractField, isMetaWorkflowExtract,
   assessExtractedQaQuality,

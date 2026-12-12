@@ -101,6 +101,8 @@ function formatPoints(points, opts = {}) {
     }
     const gate = confidenceGateDecision(point, exp, confidenceCtx);
     if (!gate.pass) {
+      // Request-local observer. No unsafe or unparseable payload reaches it.
+      if (Array.isArray(opts.confidenceRejected)) opts.confidenceRejected.push({ point, exp });
       const effConf = computeEffectiveConfidence(exp);
       log('debug', 'format_point_rejected', {
         reason: 'confidence_below_min',
@@ -204,6 +206,7 @@ function formatPoints(points, opts = {}) {
     // reads serverBaseUrl + token from ~/.experience/config.json (works on thin
     // clients; raw `POST /api/feedback` no-ops against a remote VPS).
     line += `\n   ↩ feedback: node ~/.experience/exp-feedback.js followed|ignored|noise ${pid} ${coll} [reason]`;
+    opts.onLine?.(line, point);
     lines.push(line);
   }
   return lines;

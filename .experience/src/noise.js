@@ -135,7 +135,42 @@ function recordNoiseMetadataData(data, source, reason) {
   return data;
 }
 
+// Do not let a mismatch in one caller's scope suppress the whole corpus.
+// Share the same rule on ingestion and maintenance, including older history.
+function narrowScope(data) {
+  const history = Array.isArray(data.noiseContextHistory) ? data.noiseContextHistory : [];
+  const changes = [];
+  for (const [reason, field, exclude] of [
+    ['wrong_repo', 'project_slug', 'project_exclude'],
+    ['wrong_language', 'lang', 'lang_exclude'],
+  ]) {
+    const norm = v => typeof v !== 'string' ? '' : field === 'lang'
+      ? normalizeTechLabel(v) : v.trim().toLowerCase();
+    const owners = field === 'lang' ? String(data.scope?.lang || '').split(/[,/|]/).map(norm)
+      : [data.scope?.project_slug, data.scope?.projectSlug, data._projectSlug].map(norm);
+    const votes = new Map();
+    let total = 0;
+    for (const h of history) {
+      if (h?.reason !== reason) continue;
+      const value = norm(h[field]);
+      if (!value || ['all', 'any', '*', 'unknown'].includes(value)) continue;
+      total++;
+      votes.set(value, (votes.get(value) || 0) + 1);
+    }
+    for (const [value, count] of votes) {
+      if (count < 3 || count / total < 0.7 || owners.includes(value)) continue;
+      if (!data.scope || typeof data.scope !== 'object') data.scope = {};
+      if (!Array.isArray(data.scope[exclude])) data.scope[exclude] = [];
+      if (data.scope[exclude].some(x => norm(x) === value)) continue;
+      data.scope[exclude].push(value);
+      changes.push({ [field === 'lang' ? 'excluded_lang' : 'excluded_project']: value, votes: count });
+    }
+  }
+  return changes;
+}
+
 module.exports = {
+  narrowScope,
   hasRecentValidatedConfirmation, isCodeSpecificHint,
   shouldSuppressForNoise, filterNoiseSuppressedPoints,
   inferLanguageMismatch,

@@ -465,3 +465,50 @@ describe('Wave 3: confidence weighting', () => {
     assert.ok(result >= 0.7 * 0.6 * 0.99, `expected >= ${0.7 * 0.6}, got ${result}`);
   });
 });
+
+describe('Active recall confidence shadow', () => {
+  const { confidenceGateDecision } = require('../../.experience/src/scoring');
+  const data = { solution: 'trace bridge settings', confidence: 0.54, hitCount: 1, validatedCount: 1,
+    surfaceCount: 7, scope: { project_slug: 'repo-a' } };
+  const point = { id: 'one', _collection: 'experience-selfqa', score: 0.60, payload: {} };
+  const ctx = { model: 'active-shadow-v1', recallMode: true, project: 'repo-a',
+    query: 'trace bridge failures', minConfidence: 0.50 };
+  const decide = (p = {}, d = {}, c = {}) => confidenceGateDecision(
+    { ...point, ...p }, { ...data, ...d }, { ...ctx, ...c });
+
+  it('restores only the clean validated base in the trial while preserving legacy and beta recall', () => {
+    assert.equal(computeEffectiveConfidence({ ...data, hitCount: 0 }), 0.54);
+    assert.ok(Math.abs(computeEffectiveConfidence(data) - 0.4104) < 1e-8);
+    for (const change of [{ model: 'legacy' }, { model: 'beta' }, { recallMode: false }]) {
+      assert.equal(decide({}, {}, change).pass, false);
+    }
+    assert.equal(decide().pass, true);
+    assert.equal(decide().value, 0.54);
+    assert.equal(decide({score: 0.5999}).pass, false);
+    assert.equal(decide({_probationaryT2: true}).mode, 'probationary');
+    assert.equal(decide({}, {confidence: 0.49}).pass, false);
+  });
+
+  it('does not promote questionable or ambiguous candidates', () => {
+    for (const d of [{ hitCount: 0, ignoreCount: 9 }, { validatedCount: 0 }, { validatedCount: '1' },
+      { scope: null }, { _projectSlug: 'repo-b' }, { scope: {project_slug:'any'} },
+      { demoteReason: 'narrow-scope-noise' }, { superseded: true }, { ignoreCount: 1 },
+      { unusedCount: 1 }, { irrelevantCount: 1 }, { noiseReasonCounts: { stale_rule: 1 } },
+      { betaEvidence: { neg: 1 } }, { scope: { project_slug: 'repo-a', project_exclude: ['repo-a'] } }]) {
+      assert.equal(decide({}, d).pass, false, JSON.stringify(d));
+    }
+    for (const p of [{ _collection: 'experience-principles' }, { _graphEdge: 'related' },
+      { payload: {scope_project_slug: 'other'} }, {score: NaN}]) assert.equal(decide(p).pass, false);
+    for (const project of [undefined, 'other', '*', 'all', 'unknown']) {
+      assert.equal(decide({}, {}, {project}).pass, false);
+    }
+  });
+
+  it('requires two exact meaningful terms for lexical-only results, ignoring synthetic cosine', () => {
+    const lex = { _lexicalOnly: true, score: 0.99 };
+    assert.equal(decide(lex).pass, true);
+    for (const query of ['traces bridge', 'bridge bridge', 'repo-a bridge', 'bridge the']) {
+      assert.equal(decide(lex, {}, {query}).pass, false);
+    }
+  });
+});

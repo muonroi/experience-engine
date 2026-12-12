@@ -50,35 +50,34 @@ const { COLLECTIONS, EDGE_COLLECTION } = _intercept;
 
 const EXP_USER = _config.EXP_USER;
 
-// --- Brain fallback chain ---
-const BRAIN_FNS = {
-  ollama: _brainllm.brainOllama, openai: _brainllm.brainOpenAI, gemini: _brainllm.brainGemini,
-  claude: _brainllm.brainClaude, deepseek: _brainllm.brainDeepSeek,
-  siliconflow: _brainllm.brainOpenAI, custom: _brainllm.brainOpenAI,
-};
-
-async function callBrainWithFallback(prompt, meta = {}) {
-  const brainProvider = _config.getBrainProvider();
-  const fallbackProvider = _brainllm.getBrainFallback();
-  const primary = BRAIN_FNS[brainProvider] || BRAIN_FNS.ollama;
-  const units = _activity.estimateTextUnits(prompt, 4000);
-  const timeoutMs = Number(meta.timeoutMs ?? 0);
-  const signal = meta.signal || (Number.isFinite(timeoutMs) && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined);
-
-  let startedAt = Date.now();
-  let result = await primary(prompt, { signal });
-  _activity.logCostCall('brain', brainProvider, meta.source || 'general', units, { ok: !!result, phase: 'primary', durationMs: Date.now() - startedAt });
-  if (result) return result;
-
-  _activity.activityLog({ op: 'brain-failure', provider: brainProvider, phase: 'primary' });
-  if (fallbackProvider && BRAIN_FNS[fallbackProvider]) {
-    startedAt = Date.now();
-    result = await BRAIN_FNS[fallbackProvider](prompt, { signal });
-    _activity.logCostCall('brain', fallbackProvider, meta.source || 'general', units, { ok: !!result, phase: 'fallback', durationMs: Date.now() - startedAt });
-    if (result) { _activity.activityLog({ op: 'brain-fallback', provider: fallbackProvider }); return result; }
-    _activity.activityLog({ op: 'brain-failure', provider: fallbackProvider, phase: 'fallback' });
+// Keep both arms isolated until the server chooses which lines drive feedback.
+function renderRecallV1(ordered, budget, project, query, rejected, primary) {
+  const confidenceCtx = { model: 'active-shadow-v1', recallMode: true, project, query };
+  const additions = rejected.filter(({ point, exp }) =>
+    _scoring.confidenceGateDecision(point, exp, confidenceCtx).mode === confidenceCtx.model
+  ).map(({ point }) => point);
+  const lineByPoint = new Map();
+  for (const [line, point] of primary) lineByPoint.set(point, line);
+  // Use the real formatter for additions, including all remaining hard gates.
+  if (additions.length) _format.formatPoints(additions, {
+    skipSearchScoreGate: true, confidenceCtx,
+    onLine(line, point) { lineByPoint.set(point, line); },
+  });
+  const identity = new Map();
+  for (const point of ordered) {
+    const line = lineByPoint.get(point);
+    if (line && !identity.has(line)) identity.set(line, point);
   }
-  return null;
+  return { lines: _format.applyBudget([...identity.keys()], budget), identity };
+}
+
+function recallSummary(lines, identity) {
+  const rendered = _session.dedupeSuggestionLines(lines);
+  const top5 = rendered.slice(0, 5).map(line => {
+    const point = identity.get(line);
+    return { collection: point._collection, id: point.id };
+  });
+  return { version: 1, count: rendered.length, top5 };
 }
 
 // --- interceptWithMeta: main entry point ---
@@ -206,8 +205,14 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   // hints (topK), because recall drops the score floor and fuses a lexical leg.
   const tkFor = (i) => (recallMode ? (COLLECTIONS[i].recallTopK || COLLECTIONS[i].topK) : COLLECTIONS[i].topK);
 
+  // Raw catalog rows share the principles collection but lack the JSON
+  // required by formatPoints. Exclude them before they consume the top K.
+  const principlesFilter = {
+    ...queryFilter,
+    must_not: [...(queryFilter?.must_not || []), { is_empty: { key: 'json' } }],
+  };
   const searchResults = await Promise.all([
-    _qdrant.searchCollection(COLLECTIONS[0].name, vector, tkFor(0), signal, queryFilter),
+    _qdrant.searchCollection(COLLECTIONS[0].name, vector, tkFor(0), signal, principlesFilter),
     _qdrant.searchCollection(COLLECTIONS[1].name, vector, tkFor(1), signal, queryFilter),
     _qdrant.searchCollection(COLLECTIONS[2].name, vector, tkFor(2), signal, queryFilter),
     routePromise,
@@ -232,9 +237,10 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   const passiveHybrid = !recallMode && _config.getPassiveHybrid();
   if (recallMode || passiveHybrid) {
     const lexicalLeg = async (i) => {
-      const sparse = await _qdrant.searchCollectionSparse(COLLECTIONS[i].name, query, tkFor(i), signal, queryFilter);
+      const filter = i === 0 ? principlesFilter : queryFilter;
+      const sparse = await _qdrant.searchCollectionSparse(COLLECTIONS[i].name, query, tkFor(i), signal, filter);
       if (sparse.length > 0) return { points: sparse, preranked: true };
-      const lexical = await _qdrant.searchCollectionLexical(COLLECTIONS[i].name, query, tkFor(i), signal, queryFilter);
+      const lexical = await _qdrant.searchCollectionLexical(COLLECTIONS[i].name, query, tkFor(i), signal, filter);
       return { points: lexical, preranked: false };
     };
     const fuseOpts = (preranked) => (passiveHybrid
@@ -472,11 +478,19 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     }
   }
 
-  const fmtOpts = { skipSearchScoreGate: recallMode, ...(confidenceCtx ? { confidenceCtx } : {}) };
+  // Keep full point identities through budget, dedup and LLM filtering. The
+  // eight-character feedback handle in the rendered text is not unique.
+  let pointByLine = new Map();
+  const fmtOpts = {
+    skipSearchScoreGate: recallMode, ...(confidenceCtx ? { confidenceCtx } : {}),
+    onLine(line, point) {
+      if (!point._graphEdge && !pointByLine.has(line)) pointByLine.set(line, point);
+    },
+  };
   // Recall casts a wide net and wants depth → larger display budget than the
   // tight passive-hint budget (which would drop whole entries).
   const budgetFor = (i) => (recallMode ? (COLLECTIONS[i].recallBudgetChars || COLLECTIONS[i].budgetChars) : COLLECTIONS[i].budgetChars);
-  let lines;
+  let lines, confidenceShadow, confidenceBaseline;
   if (recallMode) {
     // Active recall ranks by relevance ACROSS collections. A deliberate query
     // ("storyflow chapter pagination …") wants the most semantically-relevant
@@ -495,7 +509,24 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     // preserved. Passive hints never reach this branch.
     const ordered = _scoring.floatRunbooks(merged);
     const combinedBudget = budgetFor(0) + budgetFor(1) + budgetFor(2);
-    lines = _format.applyBudget(_format.formatPoints(ordered, fmtOpts), combinedBudget);
+    const rejected = options.collectDisplayOrder && sourceMeta?.project_slug ? [] : null;
+    const primaryOpts = rejected ? { ...fmtOpts, confidenceRejected: rejected } : fmtOpts;
+    lines = _format.applyBudget(_format.formatPoints(ordered, primaryOpts), combinedBudget);
+    if (rejected) {
+      try {
+        const v1 = renderRecallV1(ordered, combinedBudget, sourceMeta.project_slug,
+          toolInput.command, rejected, pointByLine);
+        if (options.serveConfidenceV1 === true) {
+          confidenceBaseline = recallSummary(lines, pointByLine);
+          lines = v1.lines;
+          pointByLine = v1.identity;
+        } else {
+          confidenceShadow = recallSummary(v1.lines, v1.identity);
+        }
+      } catch {
+        _logger.log('warn', 'recall_confidence_shadow_failed');
+      }
+    }
   } else {
     lines = [
       ..._format.applyBudget(_format.formatPoints(r0, fmtOpts), budgetFor(0)),
@@ -565,46 +596,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     }
   } catch { /* never block intercept on graph failures */ }
 
-  const allReranked = _utils.dedupePointsBySource([...r0, ...r1, ...r2]);
-  const surfaced = allReranked.filter(p => {
-    try {
-      const exp = JSON.parse(p.payload?.json || '{}');
-      return exp.solution && _scoring.passesConfidenceGate(p, exp, confidenceCtx);
-    } catch { return false; }
-  });
-  if (surfaced.length > 0) Promise.all(surfaced.map(p => _hittrack.recordSurface(p._collection, p.id))).catch(() => {});
-
-  const surfacedMeta = surfaced.map(p => {
-    try {
-      const exp = JSON.parse(p.payload?.json || '{}');
-      const superseded = _graph.getEdgesForId(p.id).some(edge => edge.type === 'supersedes' && edge.target === p.id);
-      return { collection: p._collection, id: p.id, solution: exp.solution || null, domain: exp.domain || null, projectSlug: exp._projectSlug || null, scope: exp.scope || null, createdAt: exp.createdAt || null, lastHitAt: exp.lastHitAt || null, hitCount: exp.hitCount || 0, ignoreCount: exp.ignoreCount || 0, superseded };
-    } catch { return { collection: p._collection, id: p.id, solution: null }; }
-  });
-  // Session-dedup is a PASSIVE-hint noise control: don't re-inject the same
-  // unsolicited hint twice in one session. It is WRONG for active recall —
-  // recall is a deliberate query, and the CLI (exp-recall.js) sends no
-  // sourceSession, so every recall across every agent session collapses into
-  // ONE shared null-session bucket. trackSuggestions then splices already-seen
-  // entries, so recall decays to empty for everyone as the null bucket fills
-  // (verified: literal-null session → 0 surfaced, fresh session → 15). recordSurface
-  // (hit tracking) above is unaffected — only the dedup splice + ignore-penalty
-  // are skipped, since penalizing an explicitly-requested entry as "ignored" is
-  // also incorrect.
-  if (surfacedMeta.length > 0 && !recallMode) {
-    const { flagged, filtered } = _session.trackSuggestions(surfacedMeta, sourceMeta);
-    if (filtered.length > 0) {
-      for (let i = lines.length - 1; i >= 0; i--) {
-        for (const fp of filtered) {
-          try {
-            const exp = JSON.parse(surfaced.find(s => s.id === fp.id)?.payload?.json || '{}');
-            if (exp.solution && lines[i]?.includes(exp.solution)) { lines.splice(i, 1); break; }
-          } catch { /* malformed payload — keep the line */ }
-        }
-      }
-    }
-    if (flagged.length > 0) Promise.all(flagged.map(f => _hittrack.incrementIgnoreCount(f.collection, f.id))).catch(() => {});
-  }
+  if (!recallMode && lines.length) lines = _session.unseenLines(lines, pointByLine, sourceMeta);
 
   // Passive-hint precision gate — deliberately NOT run for active recall, for the
   // same reason session-dedup is skipped above: these are noise controls for an
@@ -647,8 +639,24 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     }
   }
 
+  if (!recallMode && lines.length) lines = _session.unseenLines(lines, pointByLine, sourceMeta, true);
   const shownIds = new Set(lines.map(line => line.match(/\[id:([^\s]+)\s+col:/)).map(match => match?.[1] || null).filter(Boolean));
-  const shownSurfacedMeta = surfacedMeta.filter(surface => shownIds.has(_session.shortPointId(surface.id)));
+  const shownKeys = new Set(lines.map(line => _utils.pointSourceKey(pointByLine.get(line))).filter(Boolean));
+  // Preserve the public surfacedIds order, independent of the rendering order.
+  const surfaced = _utils.dedupePointsBySource([...r0, ...r1, ...r2])
+    .filter(p => shownKeys.has(_utils.pointSourceKey(p)));
+  const shownSurfacedMeta = surfaced.map(p => {
+    try {
+      const exp = JSON.parse(p.payload?.json || '{}');
+      const superseded = _graph.getEdgesForId(p.id).some(edge => edge.type === 'supersedes' && edge.target === p.id);
+      return { collection: p._collection, id: p.id, solution: exp.solution || null, domain: exp.domain || null, projectSlug: exp._projectSlug || null, scope: exp.scope || null, createdAt: exp.createdAt || null, lastHitAt: exp.lastHitAt || null, hitCount: exp.hitCount || 0, ignoreCount: exp.ignoreCount || 0, superseded };
+    } catch { return { collection: p._collection, id: p.id, solution: null }; }
+  });
+  for (const p of surfaced) {
+    _hittrack.recordSurface(p._collection, p.id).catch(err => {
+      _logger.log('warn', 'record_surface_failed', { id: p.id, error: _logger.serializeError(err) });
+    });
+  }
 
   _activity.activityLog({
     op: 'intercept', stage: 'search_done', tool: toolName, query: query.slice(0, 120),
@@ -691,7 +699,18 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
       };
     }
   }
-  return { suggestions, surfacedIds: shownSurfacedMeta, route: routeResult || null, ...(experimentMarker ? { experiment: experimentMarker } : {}) };
+  const result = { suggestions, surfacedIds: shownSurfacedMeta, route: routeResult || null, ...(experimentMarker ? { experiment: experimentMarker } : {}) };
+  if (recallMode && options.collectDisplayOrder) {
+    if (confidenceShadow) result.confidenceShadow = confidenceShadow;
+    if (confidenceBaseline) result.confidenceBaseline = confidenceBaseline;
+    // The public surfacedIds array is grouped by collection. Measure rank on
+    // the final rendered primary lines instead, without parsing short IDs.
+    result.displayedPrimary = lines.flatMap(line => {
+      const point = pointByLine.get(line);
+      return point ? [{ collection: point._collection, id: point.id }] : [];
+    });
+  }
+  return result;
 }
 
 async function intercept(toolName, toolInput, signal, meta) {
@@ -820,7 +839,7 @@ module.exports = {
   _stashSurfacedHints: _intercept.stashSurfacedHints,
   _detectTranscriptDomain: _context.detectTranscriptDomain,
   _detectNaturalLang: _context.detectNaturalLang,
-  _callBrainWithFallback: callBrainWithFallback,
+  _callBrainWithFallback: _brainllm.callBrainWithFallback,
   _isReadOnlyCommand: _intercept.isReadOnlyCommand,
   _brainRelevanceFilter: _brainllm.brainRelevanceFilter,
   _extractProjectPath: _utils.extractProjectPath,

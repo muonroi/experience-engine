@@ -509,3 +509,31 @@ test('applyHoldoutOutcome tracks tested and matched holdout evidence without dou
   assert.deepEqual(data.novelCaseEvidence.holdoutProjects, ['experience-engine', 'muonroi-control-plane']);
   assert.deepEqual(data.novelCaseEvidence.holdoutMatchedKeys, ['suite-1:holdout-1', 'suite-1:holdout-2']);
 });
+
+test('scope votes narrow only known foreign contexts and survive evolution', async () => {
+  const coll = 'experience-behavioral';
+  const { recordFeedback } = require(CORE_PATH);
+  const id = 'scope-safe';
+  writeCollection(coll, [makeEntry(id, {
+    solution: 'Validate before merging', confidence: 0.77, hitCount: 1, tier: 1,
+    scope: { project_slug: 'repo-a', lang: 'c#' }, createdAt: new Date().toISOString(),
+    noiseReasonCounts: { wrong_repo: 5 }, irrelevantCount: 0,
+  })]);
+  for (const reason of ['wrong_repo', 'wrong_language']) {
+    for (let i = 0; i < 5; i++) await recordFeedback(coll, id, 'IRRELEVANT', reason, {
+      callerContext: { project_slug: 'Repo-B', lang: 'Python' },
+    });
+    await recordFeedback(coll, id, 'IRRELEVANT', reason);
+  }
+  const before = JSON.parse(readCollection(coll)[0].payload.json);
+  assert.equal(before.irrelevantCount, 0);
+  assert.deepEqual(before.scope.project_exclude, ['repo-b']);
+  assert.deepEqual(before.scope.lang_exclude, ['python']);
+  assert.equal(before.betaEvidence, undefined);
+  assert.equal(before.noiseContextHistory.length, 12);
+  await evolve();
+  const stored = JSON.parse(readCollection(coll).find(p => p.id === id).payload.json);
+  assert.ok(!stored.superseded);
+  assert.deepEqual(stored.scope, before.scope);
+  assert.deepEqual(stored.noiseReasonCounts, { wrong_repo: 5 });
+});

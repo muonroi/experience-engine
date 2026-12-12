@@ -182,7 +182,8 @@ test('beta never changes the brief', async () => {
 test('beta never changes evolve: a legacy-decayed T1 is demoted even with strong beta evidence', async () => {
   const store = path.join(HOME, '.experience', 'store', 'default');
   const core = require(path.join(ROOT, '.experience', 'experience-core.js'));
-  const t1 = { id: 'evo-1', vector: [0.2, 0.4, 0.6], payload: { json: JSON.stringify({ id: 'evo-1', solution: 'decayed', trigger: 't', tier: 1, createdFrom: 'session-extractor', confidence: 0.4, hitCount: 0, surfaceCount: 10, ignoreCount: 1, createdAt: new Date(NOW - 40 * 86400000).toISOString(), betaEvidence: { pos: 60, neg: 0, v: 1, sessions: [] } }) } };
+  // evolve uses the live clock. Keep this demotion fixture younger than the 90-day archive TTL.
+  const t1 = { id: 'evo-1', vector: [0.2, 0.4, 0.6], payload: { json: JSON.stringify({ id: 'evo-1', solution: 'decayed', trigger: 't', tier: 1, createdFrom: 'session-extractor', confidence: 0.4, hitCount: 0, surfaceCount: 10, ignoreCount: 1, createdAt: new Date(Date.now() - 40 * 86400000).toISOString(), betaEvidence: { pos: 60, neg: 0, v: 1, sessions: [] } }) } };
   for (const model of ['legacy', 'beta']) {
     fs.rmSync(store, { recursive: true, force: true });
     fs.mkdirSync(store, { recursive: true });

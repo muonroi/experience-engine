@@ -3,6 +3,8 @@
 const { validateBody } = require('../../.experience/src/validate');
 const runtimeConfig = require('../../.experience/src/config');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const { stableStringify } = require('../../.experience/src/tool-outcome');
 const { CORS, error, json, readBody, slog } = require('../http');
 const { QDRANT_BASE, RUNTIME_DIR, _cfg, loadExperienceCore, qdrantHeaders } = require('../config');
 const { WORKFLOW_KIND_TO_COLLECTION } = require('./knowledge');
@@ -154,6 +156,17 @@ async function handlePhaseOutcome(req, res) {
   json(res, result);
 }
 
+// The offline queue replays the complete request. Keep explicit event IDs
+// authoritative and key other upserts on the full event, not the clipped text.
+function workflowPointId(body) {
+  if (typeof body.id === 'string' && body.id) return body.id;
+  const bytes = crypto.createHash('sha256').update('workflow-event/v1:').update(stableStringify(body)).digest();
+  bytes[6] = (bytes[6] & 0x0f) | 0x80; // UUIDv8, application-defined
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const h = bytes.toString('hex', 0, 16);
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
+}
+
 // Sprint-2 Part D: write-during-execution channel. Unlike /api/phase-outcome
 // (which only REINFORCES existing point IDs), this CREATES a new experience
 // entry in a workflow_* collection so council rounds / sprint outcomes /
@@ -191,8 +204,7 @@ async function handleWorkflowEvent(req, res) {
     if (!Array.isArray(vector) || vector.length === 0) {
       return error(res, 'embedding_failed', 503);
     }
-    const crypto = require('node:crypto');
-    const id = typeof body.id === 'string' && body.id ? body.id : crypto.randomUUID();
+    const id = workflowPointId(body);
     const point = {
       id,
       vector,

@@ -402,3 +402,34 @@ test('GET /api/timeline searches each experience collection once', async () => {
     core.getEdgesOfType = originalGetEdgesOfType;
   }
 });
+
+test('CLI extract preserves session, recognizes compact tool corrections and ignores ordinary chat', async () => {
+  const server = require('../server');
+  const core = server.loadExperienceCore();
+  const { detectExperience } = require('../.experience/src/context');
+  const old = core.extractFromSession;
+  const rows = [];
+  core.extractFromSession = async (transcript, path, meta) => {
+    rows.push({ meta, lessons: detectExperience(transcript) });
+    return 0;
+  };
+  const submit = async transcript => {
+    const res = makeJsonResponse();
+    await server.handleExtract(makeJsonRequest({
+      transcript, projectPath: '~/projects/bluebird',
+      meta: { sessionId: 'cli-001', source: 'cli-exit' },
+    }), res);
+    assert.equal(res.json().accepted, true);
+  };
+  try {
+    await submit(['[Tool call]: write_file(path="src/cache.ts", content="old")',
+      '[Tool result from write_file]: done', '[Assistant response]: Saved.',
+      '[User]: Wrong, use the session key instead.',
+      '[Tool call]: write_file(path="src/cache.ts", content="new")'].join('\n\n'));
+    await submit('[User]: Can you explain the cache?\n\n[Assistant response]: Yes, settings are local to the workspace.');
+    assert.equal(rows[0].meta.sourceSession, 'cli-001');
+    assert.equal(rows[0].meta.project_slug, 'bluebird');
+    assert.ok(rows[0].lessons.some(e => e.type === 'user_correction'));
+    assert.deepEqual(rows[1].lessons, []);
+  } finally { core.extractFromSession = old; }
+});

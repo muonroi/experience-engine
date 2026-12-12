@@ -296,11 +296,19 @@ async function handleExtract(req, res) {
   const v = validateBody(body, { transcript: { type: 'string', required: true } });
   if (!v.ok) return error(res, v.error);
   const { extractFromSession, evolve } = loadExperienceCore();
-  const derived = deriveCallerMeta(body);
+  const cli = ['cli-exit', 'cli-clear'].includes(body.meta?.source);
+  const projectPath = typeof body.projectPath === 'string' ? body.projectPath : null;
+  const derived = deriveCallerMeta(cli ? { ...body, cwd: body.cwd || projectPath } : body);
+  if (cli && !derived.project_slug && projectPath) {
+    derived.project_slug = require('../../.experience/src/utils').extractCanonicalProjectSlug(projectPath);
+  }
+  const transcript = cli && /^\[(?:User|Assistant response|Tool call|Tool result|System|Previous summary)/.test(body.transcript)
+    ? require('../../.experience/src/context').normalizeCliTranscript(body.transcript)
+    : body.transcript;
   const meta = {
-    sourceKind: body.sourceKind || 'manual-api',
-    sourceRuntime: body.sourceRuntime || 'api',
-    sourceSession: body.sourceSession || null,
+    sourceKind: body.sourceKind || (cli ? body.meta.source : 'manual-api'),
+    sourceRuntime: body.sourceRuntime || (cli ? 'muonroi-cli' : 'api'),
+    sourceSession: body.sourceSession || (cli && typeof body.meta.sessionId === 'string' ? body.meta.sessionId : null),
     framework: body.framework || derived.framework || null,
     lang: body.lang || derived.lang || null,
     project_slug: body.project_slug || derived.project_slug || null,
@@ -321,7 +329,7 @@ async function handleExtract(req, res) {
   // ACK immediately; the long-lived server finishes extraction + consolidation in the
   // background. Clients wait only for this ACK, so no timeout can starve the work.
   json(res, { accepted: true, async: true, success: true });
-  extractFromSession(body.transcript, body.projectPath || null, meta)
+  extractFromSession(transcript, projectPath, meta)
     .then((stored) => {
       slog('info', 'extract_api_done', {
         project: body.projectPath || null,

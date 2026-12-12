@@ -144,6 +144,22 @@ function applyNoiseDispositionData(disposition, source = 'manual', reason = null
   return function applyNoiseDisposition(data) {
     const normalizedDisposition = normalizeNoiseDisposition(disposition);
     if (!normalizedDisposition) return data;
+    const scopedReason = normalizeNoiseReason(reason);
+    if ((normalizedDisposition === 'irrelevant' || normalizedDisposition === 'unused')
+        && (scopedReason === 'wrong_repo' || scopedReason === 'wrong_language')) {
+      // Keep diagnostics separate from global score, beta, TTL and deletion counters.
+      recordNoiseMetadataData(data, source, null);
+      data.lastNoiseReason = scopedReason;
+      if (!data.scopeNoiseCounts || typeof data.scopeNoiseCounts !== 'object') data.scopeNoiseCounts = {};
+      data.scopeNoiseCounts[scopedReason] = (data.scopeNoiseCounts[scopedReason] || 0) + 1;
+      const ctx = options.callerContext;
+      const history = Array.isArray(data.noiseContextHistory) ? data.noiseContextHistory : [];
+      history.push({ ts: new Date().toISOString(), verdict: 'IRRELEVANT', reason: scopedReason,
+        lang: ctx?.lang || null, framework: ctx?.framework || null, project_slug: ctx?.project_slug || null });
+      data.noiseContextHistory = history.slice(-50);
+      _noise.narrowScope(data);
+      return data;
+    }
     const betaSource = options.betaSource || betaSourceFor(source, normalizedDisposition);
     const handle = betaSource ? _betaEvidence.beginBetaEvidence(data, betaSource) : null;
     if (normalizedDisposition === 'followed') {
@@ -197,6 +213,7 @@ async function recordFeedback(collection, pointId, verdictOrFollowed, reason = n
   // explicit verdict, so it weighs like the judge rather than like a human.
   const evidenceOpts = {
     sessionId: options.sessionId || null,
+    callerContext,
     betaSource: options.source === 'phase-outcome' ? 'judge' : source,
   };
   const baseUpdateFn = verdict === 'FOLLOWED'
@@ -210,7 +227,7 @@ async function recordFeedback(collection, pointId, verdictOrFollowed, reason = n
   // narrow scope (exclude specific lang/project) instead of full supersede.
   const updateFn = (data) => {
     baseUpdateFn(data);
-    if (callerContext && (verdict === 'IGNORED' || verdict === 'IRRELEVANT')) {
+    if (callerContext && !['wrong_repo', 'wrong_language'].includes(normalizedReason) && (verdict === 'IGNORED' || verdict === 'IRRELEVANT')) {
       if (!Array.isArray(data.noiseContextHistory)) data.noiseContextHistory = [];
       data.noiseContextHistory.push({
         ts: new Date().toISOString(),

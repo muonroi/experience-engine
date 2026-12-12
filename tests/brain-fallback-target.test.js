@@ -101,3 +101,16 @@ test('classify does not swap the model of a caller that pinned its own target', 
   assert.equal(result, null);
   assert.equal(calls.length, 1);
 })));
+
+test('core fallback used by operational gates reaches the configured secondary', () => withEnv({
+  EXPERIENCE_BRAIN_FALLBACK: 'siliconflow',
+  EXPERIENCE_BRAIN_FALLBACK_ENDPOINT: SILICON,
+  EXPERIENCE_BRAIN_FALLBACK_KEY: 'sk-silicon',
+  EXPERIENCE_BRAIN_FALLBACK_MODEL: 'secondary',
+}, () => withFetch(url => url === STEPFUN ? limited() : ok('{"test":"ok"}'), async calls => {
+  const core = require('../.experience/experience-core');
+  assert.deepEqual(await core._callBrainWithFallback('return JSON'), { test: 'ok' });
+  assert.deepEqual(calls.map(c => c.url), [STEPFUN, SILICON]);
+  assert.equal(calls[1].model, 'secondary');
+  assert.notEqual(calls[0].auth, calls[1].auth);
+})));

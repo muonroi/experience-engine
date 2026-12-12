@@ -150,7 +150,46 @@ function betaConfidence(data, ctx, pointId = null) {
  */
 function confidenceGateDecision(point, data, ctx) {
   if (point && point._probationaryT2) return { pass: true, value: null, mode: 'probationary' };
-  return betaConfidence(data, ctx, point ? point.id : null);
+  const baseline = betaConfidence(data, ctx, point ? point.id : null);
+  if (!baseline.pass && ctx?.model === 'active-shadow-v1' && ctx.recallMode === true &&
+      eligibleForRecallShadow(point, data, ctx)) {
+    return { pass: true, value: data.confidence, mode: ctx.model };
+  }
+  return baseline;
+}
+
+// Counterfactual for deliberate queries only. A first validated hit can lower a
+// clean entry below the display floor (0.54 * 0.76). Test retaining its original
+// confidence, never lowering the configured floor or changing the stored entry.
+function eligibleForRecallShadow(point, data, ctx) {
+  if (point?._collection !== SELFQA_COLLECTION || point._graphEdge || !data?.solution ||
+      data.superseded || data.demoteReason || !Number.isFinite(data.confidence) ||
+      data.confidence > 1 || data.confidence < (ctx.minConfidence ?? getMinConfidence()) ||
+      !Number.isSafeInteger(data.hitCount) || data.hitCount < 1 ||
+      !Number.isSafeInteger(data.validatedCount) || data.validatedCount < 1 ||
+      hasProbationaryT2Debt(data) || data.unusedCount > 0 || data.betaEvidence?.neg > 0) return false;
+
+  const norm = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
+  const project = norm(ctx.project);
+  const tags = [data.scope?.project_slug, data.scope?.projectSlug, data._projectSlug,
+    point.payload?.scope_project_slug].filter(v => v != null);
+  if (!project || ['any', 'all', '*', 'unknown'].includes(project) ||
+      !tags.length || tags.some(tag => norm(tag) !== project)) return false;
+  const excluded = data.scope?.project_exclude;
+  if (excluded != null && (!Array.isArray(excluded) || excluded.some(v => norm(v) === project))) return false;
+
+  if (!point._lexicalOnly) {
+    return Number.isFinite(point.score) && point.score >= PROBATIONARY_T2_RAW_SCORE_THRESHOLD;
+  }
+  // Lexical-only scores are synthetic. Require corroborating whole words in
+  // the lesson itself, excluding project tokens and repeated query words.
+  const words = s => norm(s).match(/[\p{L}\p{N}_]{4,}/gu) || [];
+  const omit = new Set(words(project));
+  const terms = new Set(words(ctx.query).filter(t => !omit.has(t)));
+  if (terms.size < 2) return false;
+  const content = new Set([...words(data.trigger), ...words(data.solution)]);
+  const shared = [...terms].filter(t => content.has(t));
+  return shared.length >= 2 && shared.some(t => t.length >= 6);
 }
 
 function passesConfidenceGate(point, data, ctx) {

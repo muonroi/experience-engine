@@ -215,3 +215,27 @@ test('POST /api/workflow-event is 404 when disabled (default)', async () => {
     await stub.stop();
   }
 });
+
+test('workflow retries reuse a point while different events stay separate', async () => {
+  const stub = await startStub();
+  const runtime = await startServer(baseConfig(stub.port, 'wf-token', true));
+  const submit = async overrides => {
+    const res = await fetch(runtime.baseUrl + '/api/workflow-event', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer wf-token' },
+      body: JSON.stringify({ kind: 'decision', sessionId: 's1', phaseRef: 'r1', text: 'same',
+        payload: { sprint: 1, status: true }, ...overrides }),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()).id;
+  };
+  try {
+    const id = await submit({});
+    assert.equal(await submit({ payload: { status: true, sprint: 1 } }), id);
+    for (const change of [{ sessionId: 's2' }, { phaseRef: 'r2' }, { payload: { sprint: 2 } }, { text: 'new' }]) {
+      assert.notEqual(await submit(change), id);
+    }
+    const explicit = 'b0ffd5a2-65bb-4f24-ace8-4682418e2291';
+    assert.equal(await submit({ id: explicit }), explicit);
+    assert.equal(stub.upserts[0].body.points[0].id, stub.upserts[1].body.points[0].id);
+  } finally { await runtime.stop(); await stub.stop(); }
+});

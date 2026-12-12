@@ -315,18 +315,29 @@ async function handleRecall(req, res) {
   // itself by skipping the brainRelevanceFilter — recallMode skips that for every
   // recall now, fast or not; see experience-core.js for the measurements.
   const fast = !!body.fast;
+  const started = performance.now();
   const result = await interceptWithMeta(
     'UserPrompt',
     { command: query, _promptHook: true },
     AbortSignal.timeout(fast ? 4000 : 8000),
     meta,
-    { recallMode: true, fast, strictProject }
+    { recallMode: true, fast, strictProject, collectDisplayOrder: true,
+      serveConfidenceV1: process.env.EXPERIENCE_ACTIVE_RECALL_CONFIDENCE === 'v1' }
   );
+  const retrievalMs = Math.round(performance.now() - started);
   const entries = (result?.surfacedIds || []).map(recallEntryOf);
   // P1: record the recall on activity.jsonl so the engine can later detect a
   // session that stitched ≥N recalls (runbook-candidate signal). activityLog
   // never throws (it self-guards), so this cannot break the response path.
-  activityLog(buildRecallEvent(query, meta, entries));
+  const displayedPrimary = result?.displayedPrimary;
+  activityLog({
+    ...buildRecallEvent(query, meta, entries),
+    strictProject, retrievalMs,
+    recallStatus: !result ? 'unavailable' : Array.isArray(displayedPrimary) ? 'completed' : 'skipped',
+    ...(Array.isArray(displayedPrimary) ? { displayedPrimary } : {}),
+    ...(result?.confidenceShadow ? { confidenceShadow: result.confidenceShadow } : {}),
+    ...(result?.confidenceBaseline ? { confidenceServed: 'v1', confidenceBaseline: result.confidenceBaseline } : {}),
+  });
   return json(res, { text: result?.suggestions || null, entries, count: entries.length, query,
     ...(strictProject ? { scope: { strict: true, project: derived.project_slug, policy: 'project-only',
       ...(body.cwd ? { cwd: body.cwd } : {}),

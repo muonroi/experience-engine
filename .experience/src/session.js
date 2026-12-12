@@ -92,6 +92,27 @@ function trackSuggestions(surfacedPoints, meta) {
   return { flagged, filtered };
 }
 
+// Preview before asynchronous filtering, then re-read and commit synchronously
+// to account for concurrent calls on the same server. Preserve legacy seen IDs.
+function unseenLines(lines, pointByLine, meta, commit = false) {
+  const track = readSessionTrack(meta);
+  let changed = false;
+  const kept = lines.filter(line => {
+    const p = pointByLine.get(line);
+    if (!p) return true; // graph-only
+    const key = p._collection + ':' + p.id;
+    if (track.seen[key] || track.seen[p.id]) return false;
+    if (commit) {
+      track.seen[key] = Date.now();
+      track.counts[key] = (track.counts[key] || 0) + 1;
+      changed = true;
+    }
+    return true;
+  });
+  if (changed) writeSessionTrack(track, meta);
+  return kept;
+}
+
 /**
  * P2: Check if session budget is exhausted (max unique experiences).
  * Returns number of unique experiences already shown.
@@ -163,7 +184,7 @@ function dedupeSuggestionLines(lines) {
 module.exports = {
   sanitizeSessionToken, getSessionTrackFile,
   readSessionTrack, writeSessionTrack,
-  trackSuggestions, sessionUniqueCount,
+  trackSuggestions, sessionUniqueCount, unseenLines,
   incrementIgnoreCountData, incrementIrrelevantData, incrementUnusedData,
   normalizeNoiseDisposition, normalizeNoiseSource,
   normalizeFeedbackVerdict, normalizeNoiseReason,

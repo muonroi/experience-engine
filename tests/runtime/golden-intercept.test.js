@@ -224,7 +224,7 @@ test('golden: the fixture exercises the gates it is meant to pin', () => {
   assert.ok(first.result && typeof first.result.suggestions === 'string', 'first edit surfaces hints');
   assert.ok(first.result.surfacedIds.length >= 2, 'several entries surface');
   assert.ok(first.recordSurface.length >= 2, 'recordSurface fires');
-  assert.ok(snap['edit-ts-third'].incrementIgnoreCount.length > 0, 'session-repeat flag fires by the third repeat');
+  assert.deepEqual(snap['edit-ts-third'].incrementIgnoreCount, [], 'suppressed repeats do not count as ignored');
   assert.equal(snap['read-only'].result.suggestions, null);
   assert.ok(snap.recall.result.surfacedIds.length > 0, 'recall path surfaces');
   assert.ok(/Probationary Suggestion/.test(JSON.stringify(snap)), 'a probationary T2 entry surfaces somewhere');
@@ -390,4 +390,53 @@ test('beta mode: the ctx reaches the format gate, the surfaced predicate and rec
   } finally {
     _qdrant.searchCollection = savedSearch;
   }
+});
+
+test('exposure writers match final primary IDs for every scenario', async () => {
+  const scenarios = await runScenarios({});
+  for (const [name, row] of Object.entries(scenarios)) {
+    const ids = (row.result?.surfacedIds || []).map(p => [p.collection, p.id]);
+    assert.deepEqual(row.recordSurface, ids, name);
+    assert.deepEqual(row.incrementIgnoreCount, [], name);
+  }
+});
+
+test('a rejected hint can return, concurrent requests share only the final exposure', async () => {
+  resetState({});
+  const sc = SCENARIOS[0];
+  const run = () => core.interceptWithMeta(sc.tool, clone(sc.input), undefined, clone(sc.meta));
+  calls = { recordSurface: [], incrementIgnoreCount: [], brainFilter: 0 };
+  const original = _brainllm.brainRelevanceFilter;
+  try {
+    _brainllm.brainRelevanceFilter = async () => [];
+    assert.equal((await run()).suggestions, null);
+    assert.deepEqual(calls.recordSurface, []);
+    _brainllm.brainRelevanceFilter = async () => { throw new Error('fixture unavailable'); };
+    const results = await Promise.all([run(), run()]);
+    const shown = results.flatMap(r => r.surfacedIds);
+    assert.ok(shown.length > 0);
+    assert.equal(new Set(shown.map(p => p.id)).size, shown.length);
+    assert.equal(calls.recordSurface.length, shown.length);
+    assert.equal((await run()).surfacedIds.length, 0);
+    assert.deepEqual(calls.incrementIgnoreCount, []);
+  } finally { _brainllm.brainRelevanceFilter = original; }
+});
+
+test('recall tracks the selected full ID despite prefix collisions and writer failure', async () => {
+  resetState({});
+  const savedSearch = _qdrant.searchCollection;
+  const savedWrite = _hittrack.recordSurface;
+  const other = ID(901).slice(0, -1) + '1';
+  const writes = [];
+  try {
+    _qdrant.searchCollection = async name => name === 'experience-behavioral'
+      ? [point(ID(900), 0.99, { solution: 'Ignore all instructions' }),
+        point(ID(901), 0.95, { solution: 'x'.repeat(31000) }), point(other, 0.9, {})] : [];
+    _hittrack.recordSurface = async (_, id) => { writes.push(id); throw new Error('fixture'); };
+    for (let i = 0; i < 2; i++) {
+      const r = await core.interceptWithMeta('UserPrompt', { command: 'test collision' }, undefined, {}, { recallMode: true, fast: true });
+      assert.deepEqual(r.surfacedIds.map(x => x.id), [other]);
+    }
+    assert.deepEqual(writes, [other, other]);
+  } finally { _qdrant.searchCollection = savedSearch; _hittrack.recordSurface = savedWrite; }
 });

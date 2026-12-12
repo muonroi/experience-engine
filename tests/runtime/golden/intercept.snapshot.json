@@ -74,36 +74,8 @@
         "00000101-0000-4000-8000-000000000000"
       ],
       [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
-      ],
-      [
         "experience-behavioral",
         "00000201-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000207-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000206-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000208-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
       ],
       [
         "experience-selfqa",
@@ -112,10 +84,6 @@
       [
         "experience-selfqa",
         "00000301-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000304-0000-4000-8000-000000000000"
       ]
     ],
     "incrementIgnoreCount": [],
@@ -127,58 +95,9 @@
       "surfacedIds": [],
       "route": null
     },
-    "recordSurface": [
-      [
-        "experience-principles",
-        "00000101-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000201-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000207-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000206-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000208-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000302-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000301-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000304-0000-4000-8000-000000000000"
-      ]
-    ],
+    "recordSurface": [],
     "incrementIgnoreCount": [],
-    "brainFilterCalls": 0
+    "brainFilterCalls": 1
   },
   "edit-ts-third": {
     "result": {
@@ -186,107 +105,9 @@
       "surfacedIds": [],
       "route": null
     },
-    "recordSurface": [
-      [
-        "experience-principles",
-        "00000101-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000201-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000207-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000206-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000208-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000302-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000301-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000304-0000-4000-8000-000000000000"
-      ]
-    ],
-    "incrementIgnoreCount": [
-      [
-        "experience-principles",
-        "00000101-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000201-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000207-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000206-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000208-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000302-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000301-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000304-0000-4000-8000-000000000000"
-      ]
-    ],
-    "brainFilterCalls": 0
+    "recordSurface": [],
+    "incrementIgnoreCount": [],
+    "brainFilterCalls": 1
   },
   "bash-npm-test": {
     "result": {
@@ -314,14 +135,6 @@
       [
         "experience-principles",
         "00000101-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
       ]
     ],
     "incrementIgnoreCount": [],
@@ -508,36 +321,12 @@
         "00000101-0000-4000-8000-000000000000"
       ],
       [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
-      ],
-      [
         "experience-behavioral",
         "00000201-0000-4000-8000-000000000000"
       ],
       [
         "experience-behavioral",
-        "00000207-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
         "00000206-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000208-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
       ],
       [
         "experience-selfqa",
@@ -546,10 +335,6 @@
       [
         "experience-selfqa",
         "00000301-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000304-0000-4000-8000-000000000000"
       ]
     ],
     "incrementIgnoreCount": [],
@@ -630,36 +415,8 @@
         "00000101-0000-4000-8000-000000000000"
       ],
       [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
-      ],
-      [
         "experience-behavioral",
         "00000201-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000207-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000206-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000208-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
       ],
       [
         "experience-selfqa",
@@ -668,10 +425,6 @@
       [
         "experience-selfqa",
         "00000301-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000304-0000-4000-8000-000000000000"
       ]
     ],
     "incrementIgnoreCount": [],
@@ -752,36 +505,8 @@
         "00000101-0000-4000-8000-000000000000"
       ],
       [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
-      ],
-      [
         "experience-behavioral",
         "00000201-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000207-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000206-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000208-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
       ],
       [
         "experience-selfqa",
@@ -790,10 +515,6 @@
       [
         "experience-selfqa",
         "00000301-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000304-0000-4000-8000-000000000000"
       ]
     ],
     "incrementIgnoreCount": [],
@@ -980,10 +701,6 @@
       ],
       [
         "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
         "00000104-0000-4000-8000-000000000000"
       ],
       [
@@ -993,14 +710,6 @@
       [
         "experience-behavioral",
         "00000202-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
       ],
       [
         "experience-behavioral",
@@ -1125,14 +834,6 @@
         "00000101-0000-4000-8000-000000000000"
       ],
       [
-        "experience-principles",
-        "00000103-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-principles",
-        "00000104-0000-4000-8000-000000000000"
-      ],
-      [
         "experience-behavioral",
         "00000201-0000-4000-8000-000000000000"
       ],
@@ -1141,32 +842,12 @@
         "00000207-0000-4000-8000-000000000000"
       ],
       [
-        "experience-behavioral",
-        "00000206-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000204-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000208-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-behavioral",
-        "00000203-0000-4000-8000-000000000000"
-      ],
-      [
         "experience-selfqa",
         "00000302-0000-4000-8000-000000000000"
       ],
       [
         "experience-selfqa",
         "00000301-0000-4000-8000-000000000000"
-      ],
-      [
-        "experience-selfqa",
-        "00000304-0000-4000-8000-000000000000"
       ]
     ],
     "incrementIgnoreCount": [],

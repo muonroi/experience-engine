@@ -25,6 +25,7 @@ const {
 } = require('./qdrant');
 const { buildSparseVector, SPARSE_VECTOR_NAME } = require('./sparse');
 const { log } = require('./logger');
+const { narrowScope } = require('./noise');
 const { normalizeExtractText, assessExtractedQaQuality } = require('./context');
 const {
   ensureSignalMetrics, ensureNovelCaseEvidence,
@@ -663,19 +664,9 @@ async function evolve(trigger) {
   // Step 3c: Reason-driven supersede.
   //
   // IRRELEVANT verdicts (vs plain IGNORED) are a stronger noise signal —
-  // the agent explicitly classified the hint as wrong (wrong_repo/
-  // wrong_language/wrong_task/stale_rule), not just "didn't apply it".
-  // When a single reason concentrates ≥ REASON_THRESHOLD votes for an
-  // entry, we supersede with that reason as the documented cause. This
-  // catches noise entries faster than the ratio-based path (Step 3b) when
-  // feedback is concentrated.
-  //
-  // Future improvement: capture caller meta (lang/project_slug) at
-  // /api/feedback time so we can NARROW scope (e.g. exclude TypeScript)
-  // instead of full supersede. That needs noiseContextHistory tracking
-  // which is a separate diff.
+  // only global feedback can retire an entry. Scope votes belong in Step 3d.
   const REASON_THRESHOLD = 5;
-  const TARGET_REASONS = ['wrong_language', 'wrong_repo', 'wrong_task', 'stale_rule'];
+  const TARGET_REASONS = ['wrong_task', 'stale_rule'];
   for (const colName of ['experience-behavioral', 'experience-selfqa', 'experience-principles']) {
     const entries = await getAllEntries(colName);
     for (const entry of entries) {
@@ -710,58 +701,17 @@ async function evolve(trigger) {
   // lang (e.g. 4 of 5 wrong_language votes came from TypeScript queries),
   // narrow its scope to exclude that lang instead of full supersede. Keeps
   // the entry alive for contexts where it might still apply.
-  const NARROW_MIN_VOTES = 3;
-  const NARROW_DOMINANCE = 0.7; // 70% of single-reason votes from same value
   for (const colName of ['experience-behavioral', 'experience-selfqa', 'experience-principles']) {
     const entries = await getAllEntries(colName);
     for (const entry of entries) {
       const data = parsePayload(entry);
       if (!data || data.superseded) continue;
       if (promotedThisRun.has(entry.id)) continue;
-      const history = Array.isArray(data.noiseContextHistory) ? data.noiseContextHistory : [];
-      if (history.length < NARROW_MIN_VOTES) continue;
-      const langVotes = {};
-      const projectVotes = {};
-      let langWrongTotal = 0;
-      let projectWrongTotal = 0;
-      for (const h of history) {
-        if (h.reason === 'wrong_language' && h.lang) {
-          langVotes[h.lang] = (langVotes[h.lang] || 0) + 1;
-          langWrongTotal++;
-        }
-        if (h.reason === 'wrong_repo' && h.project_slug) {
-          projectVotes[h.project_slug] = (projectVotes[h.project_slug] || 0) + 1;
-          projectWrongTotal++;
-        }
+      const changes = narrowScope(data);
+      if (!changes.length) continue;
+      for (const change of changes) {
+        activityLog({ op: 'evolve-scope-narrow', id: String(entry.id).slice(0, 8), ...change });
       }
-      let narrowed = false;
-      if (langWrongTotal >= NARROW_MIN_VOTES) {
-        for (const [lang, count] of Object.entries(langVotes)) {
-          if (count / langWrongTotal >= NARROW_DOMINANCE) {
-            if (!data.scope || typeof data.scope !== 'object') data.scope = {};
-            if (!Array.isArray(data.scope.lang_exclude)) data.scope.lang_exclude = [];
-            if (!data.scope.lang_exclude.includes(lang)) {
-              data.scope.lang_exclude.push(lang);
-              narrowed = true;
-              activityLog({ op: 'evolve-scope-narrow', id: String(entry.id).slice(0, 8), excluded_lang: lang, votes: count });
-            }
-          }
-        }
-      }
-      if (projectWrongTotal >= NARROW_MIN_VOTES) {
-        for (const [proj, count] of Object.entries(projectVotes)) {
-          if (count / projectWrongTotal >= NARROW_DOMINANCE) {
-            if (!data.scope || typeof data.scope !== 'object') data.scope = {};
-            if (!Array.isArray(data.scope.project_exclude)) data.scope.project_exclude = [];
-            if (!data.scope.project_exclude.includes(proj)) {
-              data.scope.project_exclude.push(proj);
-              narrowed = true;
-              activityLog({ op: 'evolve-scope-narrow', id: String(entry.id).slice(0, 8), excluded_project: proj, votes: count });
-            }
-          }
-        }
-      }
-      if (!narrowed) continue;
       const vector = entry.vector || await getEmbedding(`${data.trigger} ${data.solution}`);
       if (!vector) continue;
       await upsertEntry(colName, entry.id, vector, data);
