@@ -198,3 +198,29 @@ test('SessionStart: a brief cached before the experiment is not served to a comp
     assert.equal(received.filter((r) => r.url === '/api/project-brief').length, 1, 'asked the server instead');
   } finally { server.close(); }
 });
+
+test('PreToolUse risk nudges distinguish mentions, retries, changed targets and actual actions', { skip: SKIP }, async t => {
+  const { server, port } = await startServer();
+  const home = makeHome(port);
+  t.after(() => { server.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  let id = 0;
+  const run = (command, session = 'trt-risk') => runHook(home, 'interceptor.js', {
+    hook_event_name: 'PreToolUse', session_id: session, tool_use_id: 'fixture-' + ++id,
+    tool_name: 'Bash', tool_input: { command }, cwd: home,
+  }, { CODEX_SESSION_ID: session });
+  for (const command of ['node ~/.experience/exp-recall.js "deploy"', 'git add docs/deploy.md',
+    'cd repo && rg deploy docs', 'node --test tests/deploy.test.js']) assert.doesNotMatch(await run(command), /risk gate/);
+  const cmd = 'npm run deploy -- staging';
+  const results = await Promise.all([run(cmd), run(cmd), run(cmd)]);
+  assert.equal(results.filter(r => /risk gate/.test(r)).length, 1);
+  assert.match(await run('npm run deploy -- production'), /risk gate/);
+  assert.match(await run(cmd, 'trt-other'), /risk gate/);
+  assert.match(await run('cat x | deploy'), /risk gate/);
+  assert.match(await run('node ~/.experience/exp-recall.js auth && npm run deploy'), /deploy/);
+  assert.doesNotMatch(await run(cmd, 'ctl-control'), /risk gate/);
+  const rows = fs.readFileSync(path.join(home, 'debug.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(r => r.stage === 'risk_gate');
+  assert.equal(rows.filter(r => r.decision === 'repeat').length, 2);
+  assert.equal(rows.filter(r => r.decision === 'mention').length, 4);
+  assert.ok(rows.every(r => !JSON.stringify(r).includes('npm run')));
+});

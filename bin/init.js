@@ -55,6 +55,7 @@ const THIN_CLIENT_FILES = [
 const THIN_SAFE_SRC = [
   'config.js',
   'risk-triggers.js',
+  'pretool-risk.js',
   'surface-trigger.js',
   'signal-detector.js',
   'profile-model.js',

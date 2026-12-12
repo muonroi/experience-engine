@@ -124,3 +124,28 @@ For compatibility, the `compare` output calls the original policy `control`
 and V1 `shadow` regardless of which one served the request. The same direction
 applies to inventory changes. Use `review` to grade the actual served list.
 Separate periods before and after activation when analyzing feedback effects.
+
+### PreToolUse diagnostics
+
+A client risk reminder and a retrieved lesson are separate events. For a successful
+empty interception outside the control arm, the hook filters references such as
+the recall helper, test filenames and simple documentation searches. It leaves
+unrecognised actions eligible for a reminder. Repeating an identical command in
+the same session, working directory and tool with the same topic has a five-minute
+cooldown, measured from the first reminder. Cross-repo warnings and selected
+destructive commands bypass it. The cache contains empty files named by digest
+under ~/.experience/tmp/pretool-risk. An unwritable cache allows reminders.
+The client debug event named `risk_gate` counts `mention`, `repeat` and `emit`.
+An emitted message does not prove the user saw or used it.
+
+For passive tool calls the server adds numeric `preTool` counters to
+`intercept/search_done` in the activity log. Compare retrieved candidates with
+ranked candidates after scope, source deduplication and probation selection.
+Relevance losses are grouped by wrong_repo, wrong_language and wrong_task.
+After noise suppression, compare formatInput with confidenceRejected,
+scoreRejected and formatted. The remainder includes other integrity and safety
+filters. Counts use the first failing check. Budgeted lines are primary lines
+only. SessionRemoved counts both deduplication passes after graph expansion.
+Use surfacedCount for the final primary results. Exclude smoke sessions and
+report the number of distinct sessions alongside event totals. Neither a low
+display rate nor a high repeat rate alone measures relevance.

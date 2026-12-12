@@ -162,8 +162,19 @@ function filterPromptHookPoints(points, toolName, sourceMeta) {
 
 function assessHintUsage(surface, toolName, toolInput, runtimeMeta = {}) {
   const cwdPath = runtimeMeta.cwd || process.cwd() || '';
-  const actionPath = _utils.extractProjectPath(toolInput || {}) || cwdPath || '';
-  const actionProject = _utils.extractProjectSlug(actionPath || '') || _utils.extractProjectSlug(cwdPath || '');
+  const explicitPath = _utils.extractProjectPath(toolInput || {});
+  const actionPath = explicitPath || cwdPath || '';
+  let actionProject = _utils.extractProjectSlug(actionPath || '') || _utils.extractProjectSlug(cwdPath || '');
+  // A cwd such as /Users/me/Personal/Core/app can yield the unresolved
+  // sentinel "users/me". Use the client's repo name only when corroborated
+  // by the cwd and no explicit target or change of checkout takes priority.
+  const slug = runtimeMeta.project_slug;
+  if (!explicitPath && runtimeMeta.cwd && !_utils.isCanonicalProjectSlug(actionProject)
+      && _utils.isCanonicalProjectSlug(slug)
+      && cwdPath.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop().toLowerCase() === slug.trim().toLowerCase()
+      && !/\b(?:cd|pushd|popd|ssh)\b|\.\.[/\\]|(?:^|\s)-C\s/.test(toolInput?.command || toolInput?.cmd || '')) {
+    actionProject = slug.trim().toLowerCase();
+  }
   const actionDomain = _utils.detectContext(actionPath || '') || null;
   const actionKind = classifyActionKind(toolName, toolInput || {}, actionPath || cwdPath);
   const actionText = _utils.buildQuery(toolName || '', toolInput || {}).toLowerCase();

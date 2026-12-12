@@ -440,3 +440,54 @@ test('recall tracks the selected full ID despite prefix collisions and writer fa
     assert.deepEqual(writes, [other, other]);
   } finally { _qdrant.searchCollection = savedSearch; _hittrack.recordSurface = savedWrite; }
 });
+
+test('PreToolUse counts primary losses once and keeps diagnostics out of recall and prompts', async () => {
+  const activity = require(path.join(SRC, 'activity.js'));
+  const oldLog = activity.activityLog;
+  const rows = [];
+  activity.activityLog = event => { if (event.stage === 'search_done') rows.push(event); };
+  try {
+    const snap = await runScenarios();
+    const edits = rows.filter(r => r.tool === 'Edit');
+    const first = edits[0].preTool;
+    assert.ok(first.retrieved > first.ranked);
+    assert.ok(first.confidenceRejected > 0);
+    assert.ok(first.budgeted > 0);
+    assert.ok(edits[1].preTool.sessionRemoved > 0);
+    assert.ok(rows.some(r => r.tool === 'Bash' && r.preTool));
+    assert.ok(rows.every(r => r.tool !== 'UserPrompt' || !r.preTool));
+    assert.ok(Object.values(first).every(n => Number.isSafeInteger(n) && n >= 0));
+    assert.equal(snap['edit-ts-first'].result.preTool, undefined);
+    const oldSearch = _qdrant.searchCollection;
+    try {
+      const candidate = (id, score, solution) => point(ID(id), score, {
+        tier: 0, createdFrom: 'seed-common-doc', scope: { lang: 'all' }, confidence: 0.95, solution,
+      });
+      _qdrant.searchCollection = async name => name === 'experience-principles'
+        ? [candidate(601, 0.01, 'low score'), candidate(602, 0.95, 'x'.repeat(3000))] : [];
+      resetState({});
+      const sc = SCENARIOS[0];
+      await core.interceptWithMeta(sc.tool, clone(sc.input), undefined, clone(sc.meta));
+      const last = rows.at(-1).preTool;
+      assert.equal(last.scoreRejected, 1);
+      assert.equal(last.budgetRemoved, 1);
+      assert.equal(last.budgeted, 0);
+      await core.interceptWithMeta(sc.tool, clone(sc.input), undefined, clone(sc.meta), { recallMode: true });
+      assert.equal(rows.at(-1).preTool, undefined);
+    } finally { _qdrant.searchCollection = oldSearch; }
+  } finally { activity.activityLog = oldLog; }
+});
+
+test('a Mac Bash hook passes its resolved checkout to the action gate', async () => {
+  resetState({});
+  const savedSearch = _qdrant.searchCollection;
+  calls = { recordSurface: [], incrementIgnoreCount: [], brainFilter: 0 };
+  const meta = { ...TS_META('mac-1'), lang: 'JavaScript', cwd: '/Users/me/Personal/Core/golden-app' };
+  const good = point(ID(710), 0.95, { tier: 1, confidence: 0.95, scope: { lang: 'JavaScript', project_slug: 'golden-app' }, _projectSlug: 'golden-app' });
+  _qdrant.searchCollection = async name => name === 'experience-behavioral' ? [clone(good)] : [];
+  try {
+    const run = command => core.interceptWithMeta('Bash', { command }, undefined, meta);
+    assert.deepEqual((await run('node --test /repos/other/src/app.js')).surfacedIds, []);
+    assert.deepEqual((await run('node --test tests/app.test.js')).surfacedIds.map(p => p.id), [ID(710)]);
+  } finally { _qdrant.searchCollection = savedSearch; }
+});

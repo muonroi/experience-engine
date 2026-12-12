@@ -108,6 +108,7 @@ function _loadInstalled(rel) {
   }
 }
 const _surfaceTrigger = _loadInstalled('src/surface-trigger.js');
+const _pretoolRisk = _loadInstalled('src/pretool-risk.js');
 
 // Session-holdout arm (docs/specs/2026-09-25-hint-lift-and-bayesian-confidence.md
 // §3 A3). A control session must get no passive engine output — including the
@@ -133,12 +134,27 @@ function resolveExperimentArm(sessionId, marker) {
 // here — the intercept already searched; this just flags the risk + points at
 // recall. Trigger detection is shared with the prompt hook via surface-trigger.js
 // (§4); only the one-line framing is local.
-function buildToolRiskGate(tool, toolInput, cwd) {
+function buildToolRiskGate(tool, toolInput, cwd, session) {
   if (!_surfaceTrigger) return null;
-  const res = _surfaceTrigger.detectTopTrigger({ toolName: tool, toolInput, cwd });
+  const detect = input => _surfaceTrigger.detectTopTrigger({ toolName: tool, toolInput: input, cwd });
+  let res = detect(toolInput);
   if (!res || res.unavailable || res.disabled || res.error || !res.top) return null;
+  if (_pretoolRisk && res.top.kind === 'sensitive-keyword') {
+    const action = String(toolInput.command || toolInput.cmd || '').trim();
+    const text = _pretoolRisk.actionText(action);
+    if (text !== action) {
+      res = detect({ ...toolInput, command: text, cmd: text });
+      if (!res?.top) return { decision: 'mention' };
+    }
+    // Keep the full command in the digest: changing a cd prefix, an SSH host
+    // or a target flag must allow a fresh warning.
+    if (res.top.kind === 'sensitive-keyword' && !_pretoolRisk.claimReminder({
+      dir: path.join(os.homedir(), '.experience', 'tmp', 'pretool-risk'),
+      session, cwd, tool, topic: res.top.topic, action,
+    })) return { decision: 'repeat' };
+  }
   const top = res.top;
-  return { line: `⚠️ [Experience — risk gate] ${top.kind}: "${top.topic}". Run \`node ~/.experience/exp-recall.js "${top.topic}"\` before this step, or note one line why you're skipping.`, top };
+  return { decision: 'emit', line: `⚠️ [Experience — risk gate] ${top.kind}: "${top.topic}". Run \`node ~/.experience/exp-recall.js "${top.topic}"\` before this step, or note one line why you're skipping.`, top };
 }
 
 function buildSourceMeta(data, toolInput) {
@@ -324,7 +340,8 @@ function isReadOnlyCommand(tool, toolInput) {
   if (normalizedTool !== 'bash' && normalizedTool !== 'shell' && normalizedTool !== 'execute_command') return false;
   const cmd = String(toolInput?.command || toolInput?.cmd || '').trim();
   if (!cmd) return false;
-  const parts = cmd.split(/\s*(?:&&|\|\||;)\s*/);
+  if (_pretoolRisk?.complexShell(cmd) || /\bfind\b.*-exec|^env\s/.test(cmd)) return false;
+  const parts = cmd.split(/\s*(?:&&|\|\|?|;|\n)\s*/);
   return parts.every(part => READ_ONLY_CMD.test(part.trim()));
 }
 
@@ -571,8 +588,9 @@ process.stdin.on('end', async () => {
     // Not for a holdout control session: an empty hint set there is the
     // experiment, not a gap to nudge about.
     if (surfacedIds.length === 0 && resolveExperimentArm(sourceMeta.sourceSession, resultMeta?.experiment) !== 'control') {
-      const gate = buildToolRiskGate(tool, toolInput, data.cwd || process.cwd());
-      if (gate && gate.line) {
+      const gate = buildToolRiskGate(tool, toolInput, data.cwd || process.cwd(), sourceMeta.sourceSession);
+      if (gate) debugLog({ stage: 'risk_gate', tool, decision: gate.decision, sourceSession: sourceMeta.sourceSession });
+      if (gate?.line) {
         activityLog({ stage: 'risk_gate', tool, kind: gate.top.kind, topic: gate.top.topic, ...sourceMeta });
         outputText = outputText ? outputText + '\n---\n' + gate.line : gate.line;
       }

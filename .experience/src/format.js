@@ -101,6 +101,7 @@ function formatPoints(points, opts = {}) {
     }
     const gate = confidenceGateDecision(point, exp, confidenceCtx);
     if (!gate.pass) {
+      if (opts.preTool) opts.preTool.confidenceRejected++;
       // Request-local observer. No unsafe or unparseable payload reaches it.
       if (Array.isArray(opts.confidenceRejected)) opts.confidenceRejected.push({ point, exp });
       const effConf = computeEffectiveConfidence(exp);
@@ -120,6 +121,7 @@ function formatPoints(points, opts = {}) {
     // opposite of what the score actually says.
     const mss = getMinSearchScore();
     if (!skipSearchScoreGate && !point._probationaryT2 && displayScore < mss) {
+      if (opts.preTool) opts.preTool.scoreRejected++;
       log('debug', 'format_point_rejected', {
         reason: 'score_below_min_search',
         displayScore: Number(displayScore.toFixed(3)),

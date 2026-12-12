@@ -403,6 +403,14 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   // rerank → probationary T2 → prompt precision gate → action relevance gate →
   // noise suppression. A function so shadow mode can run the very same stages
   // under the beta ctx with logStages=false: no activity rows, no side effects.
+  // Count the serving pass only. Never re-score payloads for telemetry or
+  // include graph neighbours, confidence shadow candidates, or active recall.
+  const preTool = !recallMode && _intercept.isActionKnownHook(toolName) ? {
+    retrieved: t0.length + t1.length + t2.length, ranked: 0,
+    wrong_repo: 0, wrong_language: 0, wrong_task: 0, noiseRemoved: 0,
+    formatInput: 0, confidenceRejected: 0, scoreRejected: 0, formatted: 0,
+    budgetRemoved: 0, budgeted: 0, sessionRemoved: 0,
+  } : null;
   function rankAndGate(rankCtx, logStages) {
     // Recall: preserve the RRF-fused order (hybridFuse already ranked); passive
     // hints use the penalty-weighted effective-score sort.
@@ -427,9 +435,15 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     // permissive — they are intentionally cross-cutting. See intercept.js
     // filterByActionRelevance for the evidence trail (precision 57% drag).
     if (_intercept.isActionKnownHook(toolName)) {
-      const relMeta = { cwd: sourceMeta.cwd || filePath || '' };
+      const relMeta = { cwd: sourceMeta.cwd || filePath || '', project_slug: sourceMeta.project_slug };
       const a1 = _intercept.filterByActionRelevance(q1, COLLECTIONS[1].name, toolName, toolInput, relMeta);
       const a2 = _intercept.filterByActionRelevance(q2, COLLECTIONS[2].name, toolName, toolInput, relMeta);
+      if (preTool && logStages) {
+        preTool.ranked = q0.length + q1.length + q2.length;
+        for (const { reason } of [...a1.removed, ...a2.removed]) {
+          if (reason === 'wrong_repo' || reason === 'wrong_language' || reason === 'wrong_task') preTool[reason]++;
+        }
+      }
       q1 = a1.kept; q2 = a2.kept;
       const relevanceRemoved = a1.removed.length + a2.removed.length;
       if (logStages && relevanceRemoved > 0) {
@@ -441,6 +455,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     const s1 = _noise.filterNoiseSuppressedPoints(q1, suppressionContext);
     const s2 = _noise.filterNoiseSuppressedPoints(q2, suppressionContext);
     const noiseSuppressed = [...s0.suppressed, ...s1.suppressed, ...s2.suppressed];
+    if (preTool && logStages) preTool.noiseRemoved = noiseSuppressed.length;
     if (logStages && noiseSuppressed.length > 0) {
       for (const [reason, count] of Object.entries(noiseSuppressed.reduce((acc, item) => { acc[item.reason] = (acc[item.reason] || 0) + 1; return acc; }, {}))) {
         _activity.activityLog({ op: 'noise-suppressed', reason, count, actionKind, tool: toolName, project: filePath || null, ...sourceMeta });
@@ -528,11 +543,18 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
       }
     }
   } else {
-    lines = [
-      ..._format.applyBudget(_format.formatPoints(r0, fmtOpts), budgetFor(0)),
-      ..._format.applyBudget(_format.formatPoints(r1, fmtOpts), budgetFor(1)),
-      ..._format.applyBudget(_format.formatPoints(r2, fmtOpts), budgetFor(2)),
-    ];
+    const primaryOpts = preTool ? { ...fmtOpts, preTool } : fmtOpts;
+    lines = [r0, r1, r2].flatMap((points, i) => {
+      const formatted = _format.formatPoints(points, primaryOpts);
+      const kept = _format.applyBudget(formatted, budgetFor(i));
+      if (preTool) {
+        preTool.formatInput += points.length;
+        preTool.formatted += formatted.length;
+        preTool.budgetRemoved += formatted.length - kept.length;
+        preTool.budgeted += kept.length;
+      }
+      return kept;
+    });
   }
 
   // Shadow (spec §3 B4): legacy decided `lines` above. Run the same passive
@@ -596,7 +618,11 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     }
   } catch { /* never block intercept on graph failures */ }
 
-  if (!recallMode && lines.length) lines = _session.unseenLines(lines, pointByLine, sourceMeta);
+  if (!recallMode && lines.length) {
+    const before = lines.length;
+    lines = _session.unseenLines(lines, pointByLine, sourceMeta);
+    if (preTool) preTool.sessionRemoved += before - lines.length;
+  }
 
   // Passive-hint precision gate — deliberately NOT run for active recall, for the
   // same reason session-dedup is skipped above: these are noise controls for an
@@ -639,7 +665,11 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     }
   }
 
-  if (!recallMode && lines.length) lines = _session.unseenLines(lines, pointByLine, sourceMeta, true);
+  if (!recallMode && lines.length) {
+    const before = lines.length;
+    lines = _session.unseenLines(lines, pointByLine, sourceMeta, true);
+    if (preTool) preTool.sessionRemoved += before - lines.length;
+  }
   const shownIds = new Set(lines.map(line => line.match(/\[id:([^\s]+)\s+col:/)).map(match => match?.[1] || null).filter(Boolean));
   const shownKeys = new Set(lines.map(line => _utils.pointSourceKey(pointByLine.get(line))).filter(Boolean));
   // Preserve the public surfacedIds order, independent of the rendering order.
@@ -660,6 +690,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
 
   _activity.activityLog({
     op: 'intercept', stage: 'search_done', tool: toolName, query: query.slice(0, 120),
+    ...(preTool ? { preTool } : {}),
     scores: [...r0, ...r1, ...r2].map(p => p._effectiveScore ?? p.score).sort((a, b) => b - a).slice(0, 3),
     result: lines.length > 0 ? 'suggestion' : null, hasResult: lines.length > 0,
     surfacedCount: shownSurfacedMeta.length, surfaced: shownSurfacedMeta.slice(0, 8).map(s => ({ collection: s.collection, pointId: String(s.id || '').slice(0, 8) })),

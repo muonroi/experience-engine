@@ -517,3 +517,20 @@ test('formatPoints formats high-confidence entries correctly', async () => {
   assert.match(lines[0], /Why:/, 'should include Why line');
   assert.match(lines[0], /\[id:high-1 col:experience-behavioral\]/, 'should include id tag');
 });
+
+test('project hint replaces an unresolved cwd only for an action in that checkout', () => {
+  const { _assessHintUsage: assess } = require(CORE_PATH);
+  const cwd = '/Users/me/Personal/Core/experience-engine';
+  const here = { cwd, project_slug: 'experience-engine' };
+  const surface = { projectSlug: here.project_slug, scope: { lang: 'JavaScript' } };
+  const check = (command, meta = here) => assess(surface, 'Bash', { command }, meta);
+  const local = check('node --test tests/deploy.test.js');
+  assert.equal(local.actionProject, 'experience-engine');
+  assert.equal(local.touched, true);
+  assert.equal(check('node --test /repos/other/src/a.js').reason, 'wrong_repo');
+  assert.equal(check('cd ../other && node --test').reason, 'wrong_repo');
+  assert.equal(check('node --test ../other/tests/a.js').reason, 'wrong_repo');
+  assert.equal(check('node --test', { ...here, cwd: '/repos/other' }).reason, 'wrong_repo');
+  assert.equal(check('node --test', { ...here, project_slug: 'users/me' }).reason, 'wrong_repo');
+  assert.equal(check('node --test', { ...here, cwd: '/Users/me/Personal/Core/different' }).reason, 'wrong_repo');
+});
