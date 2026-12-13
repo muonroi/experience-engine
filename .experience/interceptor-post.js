@@ -171,7 +171,7 @@ const _enricher = loadEnricher();
 function buildSourceMeta(data, toolInput) {
   const meta = {
     sourceKind: RUNTIME_OVERRIDE ? `${RUNTIME_OVERRIDE}-hook` : 'codex-hook',
-    sourceRuntime: RUNTIME_OVERRIDE || (process.env.WSL_DISTRO_NAME ? 'codex-wsl' : 'codex-windows'),
+    sourceRuntime: loadToolOutcome()?.sourceRuntime?.(RUNTIME_OVERRIDE, process.env, data) || RUNTIME_OVERRIDE || 'codex',
     sourceSession: data?.session_id || process.env.CODEX_SESSION_ID || null,
   };
   if (_enricher) {

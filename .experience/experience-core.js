@@ -21,6 +21,8 @@ const _qdrant = require('./src/qdrant');
 const _session = require('./src/session');
 const _context = require('./src/context');
 const _scoring = require('./src/scoring');
+const _scope = require('./src/project-scope');
+const _shadow = require('./src/project-shadow');
 const _noise = require('./src/noise');
 const _brainllm = require('./src/brain-llm');
 const _format = require('./src/format');
@@ -52,7 +54,12 @@ const { COLLECTIONS, EDGE_COLLECTION } = _intercept;
 const EXP_USER = _config.EXP_USER;
 
 // Keep both arms isolated until the server chooses which lines drive feedback.
-function renderRecallV1(ordered, budget, project, query, rejected, primary) {
+function preferLocal(lines, identity) {
+  const local = lines.filter(line => !identity.get(line)?._sharedPrinciple);
+  return local.length ? local : lines;
+}
+
+function renderRecallV1(ordered, budget, project, query, rejected, primary, projectFirst) {
   const confidenceCtx = { model: 'active-shadow-v1', recallMode: true, project, query };
   const additions = rejected.filter(({ point, exp }) =>
     _scoring.confidenceGateDecision(point, exp, confidenceCtx).mode === confidenceCtx.model
@@ -69,7 +76,8 @@ function renderRecallV1(ordered, budget, project, query, rejected, primary) {
     const line = lineByPoint.get(point);
     if (line && !identity.has(line)) identity.set(line, point);
   }
-  return { lines: _format.applyBudget([...identity.keys()], budget), identity };
+  const rendered = [...identity.keys()];
+  return { lines: _format.applyBudget(projectFirst ? preferLocal(rendered, identity) : rendered, budget), identity };
 }
 
 function recallSummary(lines, identity) {
@@ -116,7 +124,7 @@ function candidateObserver(project) {
 
 // One remote search per learned tier. Both share a deadline, including
 // when a stalled client does not honour cancellation.
-async function probeProject(vector, filter, project, parent) {
+async function probeProject(vector, filter, project, parent, binding) {
   const start = Date.now();
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -128,7 +136,9 @@ async function probeProject(vector, filter, project, parent) {
       controller.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
       timer = setTimeout(abort, 50);
     });
-    const strict = { ...filter, must: [...(filter?.must || []), { key: 'scope_project_slug', match: { value: project } }] };
+    const exact = { key: 'scope_project_slug', match: { value: project } };
+    const target = binding ? { should: [exact, { key: exact.key, match: { value: binding.legacy } }] } : exact;
+    const strict = { ...filter, must: [...(filter?.must || []), target] };
     const requests = [1, 2].map(i => _qdrant.searchCollection(COLLECTIONS[i].name, vector, 32,
       controller.signal, strict, { remoteOnly: true }));
     const pools = await Promise.race([Promise.all(requests), deadline]);
@@ -141,15 +151,6 @@ async function probeProject(vector, filter, project, parent) {
     parent?.removeEventListener('abort', abort);
     abort();
   }
-}
-
-function matchesProject(point, project) {
-  if (!point?.id || point.payload?.scope_project_slug !== project) return false;
-  try {
-    const exp = JSON.parse(point.payload.json);
-    return [exp.scope?.project_slug, exp.scope?.projectSlug, exp._projectSlug].every(tag =>
-      tag == null || (typeof tag === 'string' && tag.trim().toLowerCase() === project));
-  } catch { return false; }
 }
 
 // --- interceptWithMeta: main entry point ---
@@ -215,64 +216,17 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   // post-filter would drop. Critical for foreign-repo intercepts where the
   // brain is org-doc-dominated — without this, top-2 principles can be 100%
   // org-doc, all dropped, leaving zero surfaces despite common-doc existing.
-  // Active recall: no index-level scope pre-filter. The passive-hint pipeline
-  // restricts the Qdrant search to matching scope_lang/scope_project_slug/
-  // scope_framework BEFORE fetch — which would drop cross-repo / cross-language
-  // lessons before the relaxed post-filter (applyScopeFilter recall branch) and
-  // raw-cosine ranking ever see them. User isolation is still enforced inside
-  // searchCollection (buildQdrantUserFilter), independent of this extraFilter.
-  const queryFilter = recallMode ? undefined : (() => {
-    const orgCfg = _config.getConfig().org;
-    const orgName = orgCfg && typeof orgCfg.name === 'string' ? orgCfg.name.trim().toLowerCase() : '';
-    const fileIsOrgStack = orgName ? _utils.isOrgStackRepo(filePath, orgCfg) : false;
-    const extra = { must: [], must_not: [], should: [] };
-    if (orgName && filePath && filePath.length > 1 && !fileIsOrgStack && !filePath.startsWith("/tmp")) {
-      // org filter removed — single-org brain
-    }
-    const callerFw = sourceMeta && typeof sourceMeta.framework === 'string'
-      ? sourceMeta.framework.toLowerCase().trim() : null;
-    if (callerFw) {
-      // Allow points without scope_framework, points tagged 'any', or matching framework.
-      extra.must.push({
-        should: [
-          { is_empty: { key: 'scope_framework' } },
-          { key: 'scope_framework', match: { value: 'any' } },
-          { key: 'scope_framework', match: { value: callerFw } },
-        ],
-      });
-    }
-    // Mirror scope_framework for scope_lang. Hard index-level filter eliminates
-    // most cross-language hints up-front; the post-fetch fileMatchesLang()
-    // remains the canonical alias-aware authority for legacy/comma-joined seeds.
-    const callerLang = sourceMeta && typeof sourceMeta.lang === 'string'
-      ? sourceMeta.lang.toLowerCase().trim() : null;
-    if (callerLang) {
-      extra.must.push({
-        should: [
-          { is_empty: { key: 'scope_lang' } },
-          { key: 'scope_lang', match: { value: 'all' } },
-          ...(((lang) => { const fam = ["javascript", "typescript", "ts", "tsx", "js", "jsx", "node", "nodejs"]; const vals = fam.includes(lang) ? ["javascript", "typescript"] : [lang]; return [...new Set(vals)].map((v) => ({ key: "scope_lang", match: { value: v } })); })(callerLang)),
-        ],
-      });
-    }
-    // Mirror for project_slug. The flat `scope_project_slug` is written by
-    // buildScopeFlatFields for new entries + entries with legacy _projectSlug
-    // at root. Untagged points still surface (is_empty branch) until backfill
-    // populates them — gate becomes strict once project_slug coverage is high.
-    const callerProjectSlug = sourceMeta && typeof sourceMeta.project_slug === 'string'
-      ? sourceMeta.project_slug.toLowerCase().trim() : null;
-    if (callerProjectSlug) {
-      extra.must.push({
-        should: [
-          { is_empty: { key: 'scope_project_slug' } },
-          { key: 'scope_project_slug', match: { value: callerProjectSlug } },
-        ],
-      });
-    }
-    const hasAny = extra.must.length || extra.must_not.length || extra.should.length;
-    return hasAny ? extra : undefined;
-  })();
-
+  // Keep inferred file paths out of active project identity. Explicit broad
+  // and strict recall retain their existing contracts.
+  const projectFirst = recallMode && !strictProject && options.projectFirst === true &&
+    _utils.isCanonicalProjectSlug(sourceMeta?.project_slug) &&
+    !['any', 'all', '*', 'unknown'].includes(queryProjectSlug);
+  const queryFilter = !recallMode ? _scope.queryFilter(sourceMeta, filePath) : projectFirst ? {
+    must: [{ should: [
+      { is_empty: { key: 'scope_project_slug' } },
+      ...[queryProjectSlug, 'any', 'all', '*'].map(value => ({ key: 'scope_project_slug', match: { value } })),
+    ] }],
+  } : undefined;
   // Active recall casts a wider net (recallTopK) than precision-tuned passive
   // hints (topK), because recall drops the score floor and fuses a lexical leg.
   const tkFor = (i) => (recallMode ? (COLLECTIONS[i].recallTopK || COLLECTIONS[i].topK) : COLLECTIONS[i].topK);
@@ -287,12 +241,26 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     (options?.hookEvent || 'PreToolUse') === 'PreToolUse' && sourceMeta.sourceSession &&
     typeof options?.toolUseId === 'string' && options.toolUseId.trim() &&
     _utils.isCanonicalProjectSlug(sourceMeta.project_slug) && !['*', 'any', 'all', 'unknown'].includes(queryProjectSlug);
+  const binding = sampled ? _scope.checkout(sourceMeta) : null;
   const projectProbe = sampled && process.env.EXPERIENCE_PROJECT_SHADOW === 'v1'
-    ? probeProject(vector, queryFilter, queryProjectSlug, signal) : null;
+    ? probeProject(vector, queryFilter, queryProjectSlug, signal, binding) : null;
+  async function dense(i) {
+    const name = COLLECTIONS[i].name;
+    const filter = i === 0 ? principlesFilter : queryFilter;
+    const primary = _qdrant.searchCollection(name, vector, tkFor(i), signal, filter);
+    if (!projectFirst) return primary;
+    // Reserve a bounded local leg so global or unindexed rows cannot crowd
+    // all matching lessons out of top-K. Never repeat a file-store fallback.
+    const exact = { ...filter, must: [{ key: 'scope_project_slug', match: { value: queryProjectSlug } }] };
+    const [mixed, local] = await Promise.all([primary,
+      _qdrant.searchCollection(name, vector, tkFor(i), signal, exact, { remoteOnly: true }).catch(() => []),
+    ]);
+    const byId = new Map(mixed.map(p => [p.id, p]));
+    for (const p of local) if (!byId.has(p.id)) byId.set(p.id, p);
+    return [...byId.values()].sort((a, b) => b.score - a.score);
+  }
   const searchResults = await Promise.all([
-    _qdrant.searchCollection(COLLECTIONS[0].name, vector, tkFor(0), signal, principlesFilter),
-    _qdrant.searchCollection(COLLECTIONS[1].name, vector, tkFor(1), signal, queryFilter),
-    _qdrant.searchCollection(COLLECTIONS[2].name, vector, tkFor(2), signal, queryFilter),
+    dense(0), dense(1), dense(2),
     routePromise,
   ]);
   let t0 = searchResults[0], t1 = searchResults[1], t2 = searchResults[2];
@@ -330,151 +298,8 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     t2 = _fusion.hybridFuse(t2, l2.points, query, fuseOpts(l2.preranked));
   }
 
-  // Collections whose seeds are language/framework-specific. For these we
-  // enforce strict scope: unscoped hints, mismatched lang, mismatched
-  // framework, or mismatched project_slug all get dropped. Without this,
-  // 92% C# behavioral seeds (1337/1442) leaked into non-C# repos because
-  // the legacy filter's `is_empty` pass let unscoped seeds + framework=any
-  // surface for any caller. `experience-principles` is intentionally
-  // generic — kept permissive.
-  const STRICT_SCOPE_COLLECTIONS = new Set(['experience-behavioral', 'experience-selfqa']);
-
-  function applyScopeFilter(points, collectionName) {
-    const callerLang = sourceMeta && typeof sourceMeta.lang === 'string'
-      ? sourceMeta.lang.toLowerCase().trim() : null;
-    const callerProjectSlug = sourceMeta && typeof sourceMeta.project_slug === 'string'
-      ? sourceMeta.project_slug.toLowerCase().trim() : null;
-    // Bail entirely only when neither filePath nor callerLang is known —
-    // otherwise foreign-language hints leak through for Bash/UserPromptSubmit
-    // hooks (no filePath) and the Qdrant pre-filter cannot help because
-    // scope_lang is stored nested inside payload.json, not as a flat key.
-    // For STRICT collections (behavioral/selfqa), zero caller context is
-    // worst case: every cross-language seed surfaces. Drop the entire
-    // strict-collection batch and keep only the permissive principles
-    // collection visible until the caller provides scope.
-    if (!recallMode && !filePath && !callerLang) {
-      return STRICT_SCOPE_COLLECTIONS.has(collectionName || '') ? [] : points;
-    }
-    const fileExt = filePath ? (filePath.replace(/\\/g, '/').split('.').pop()?.toLowerCase() || '') : '';
-    const JS_FAMILY = new Set(['ts', 'tsx', 'js', 'jsx']);
-    const CSS_FAMILY = new Set(['css', 'scss', 'less', 'sass']);
-    const CS_FAMILY = new Set(['cs', 'fs']);
-    const LANG_ALIAS = {
-      csharp: 'c#', 'c-sharp': 'c#', dotnet: 'c#', '.net': 'c#',
-      fsharp: 'f#',
-      ts: 'typescript', tsx: 'typescript',
-      js: 'javascript', jsx: 'javascript', nodejs: 'javascript', node: 'javascript',
-    };
-    const callerLangNorm = callerLang ? (LANG_ALIAS[callerLang] || callerLang) : null;
-    // Active recall: pure semantic mode. Skip the positive lang/framework/project
-    // gates entirely; honor only learned exclusions (evolve Step 3d scope
-    // narrowing from confirmed noise). Cross-repo / cross-language lessons are
-    // allowed to surface and are ranked by raw cosine upstream. Superseded /
-    // permanent-noise / irrelevant entries are still dropped by formatPoints.
-    if (recallMode) {
-      return points.filter(p => {
-        try {
-          const exp = JSON.parse(p.payload?.json || '{}');
-          if (strictProject) {
-            // Strict recall is project-only: untagged/global/contradictory
-            // identities cannot establish isolation, including legacy payloads.
-            const identities = [exp.scope?.project_slug, exp.scope?.projectSlug,
-              exp._projectSlug, p.payload?.scope_project_slug]
-              .filter(value => value !== undefined && value !== null);
-            if (!callerProjectSlug || ['any', 'all', '*'].includes(callerProjectSlug) || identities.length === 0 || identities.some(value =>
-              typeof value !== 'string' || value.trim().toLowerCase() !== callerProjectSlug)) return false;
-          }
-          if (Array.isArray(exp.scope?.lang_exclude) && callerLang) {
-            const ex = exp.scope.lang_exclude.map(x => String(x).toLowerCase().trim());
-            if (ex.includes(callerLang) || ex.includes(callerLangNorm)) return false;
-          }
-          if (Array.isArray(exp.scope?.project_exclude) && callerProjectSlug) {
-            const ex = exp.scope.project_exclude.map(x => String(x).toLowerCase().trim());
-            if (ex.includes(callerProjectSlug)) return false;
-          }
-          return true;
-        } catch (err) {
-          // Legacy recall keeps malformed payloads; strict recall cannot prove
-          // their identity and rejects them. Both paths record the failure.
-          _activity.activityLog({ op: 'recall-scope-parse-fail', id: p?.id, collection: collectionName, error: err?.message });
-          return !strictProject;
-        }
-      });
-    }
-    function fileMatchesLang(scopeLang) {
-      if (!scopeLang) return true;
-      // Comma-joined seeds (legacy data) → match if ANY token matches.
-      const raw = String(scopeLang).toLowerCase().trim();
-      if (raw === 'all') return true;
-      const tokens = raw.split(/[,/|]/).map(t => t.trim()).filter(Boolean);
-      if (tokens.length > 1) return tokens.some(t => fileMatchesLang(t));
-      let sl = tokens[0] || raw;
-      if (LANG_ALIAS[sl]) sl = LANG_ALIAS[sl];
-      // Caller-supplied lang takes precedence when no file extension is
-      // available (Bash/UserPromptSubmit hooks). Direct string compare —
-      // both sides already aliased.
-      if (!filePath && callerLangNorm) {
-        const JS_FAM = new Set(["javascript", "typescript"]);
-        if (JS_FAM.has(sl) && JS_FAM.has(callerLangNorm)) return true;
-        return sl === callerLangNorm;
-      }
-      if (sl === 'c#') return CS_FAMILY.has(fileExt);
-      if (sl === 'javascript' || sl === 'typescript') return JS_FAMILY.has(fileExt);
-      if (sl === 'css') return CSS_FAMILY.has(fileExt);
-      if (filePath) {
-        const detected = (_utils.detectContext(filePath) || '').toLowerCase();
-        return detected === sl || detected.startsWith(sl);
-      }
-      return true;
-    }
-    // Caller-provided framework hint (e.g. PreToolUse hook that inspected csproj/package.json).
-    // Filter is opt-in: when absent, framework dimension passes through. Avoids fragile
-    // path-pattern detection inside the hot path while still letting future callers narrow.
-    const callerFramework = sourceMeta && typeof sourceMeta.framework === 'string'
-      ? sourceMeta.framework.toLowerCase().trim() : null;
-    const isStrict = STRICT_SCOPE_COLLECTIONS.has(collectionName || '');
-    return points.filter(p => {
-      try {
-        const exp = JSON.parse(p.payload?.json || '{}');
-        // Framework gate (opt-in): when caller asserts a framework AND the hint is tagged
-        // to a different specific framework, drop. 'any' / undefined on the hint passes.
-        if (callerFramework && exp.scope?.framework) {
-          const hintFw = String(exp.scope.framework).toLowerCase().trim();
-          if (hintFw && hintFw !== 'any' && hintFw !== callerFramework) return false;
-        }
-        // Project gate: when both sides carry a project_slug AND they differ,
-        // drop. Catches cross-repo leakage even when lang/framework agree
-        // (e.g., two TypeScript Muonroi repos with different patterns).
-        const pointProjectSlug = exp.scope?.project_slug || exp.scope?.projectSlug || null;
-        if (callerProjectSlug && pointProjectSlug) {
-          const hintSlug = String(pointProjectSlug).toLowerCase().trim();
-          if (hintSlug && hintSlug !== callerProjectSlug) return false;
-        }
-        // Learned exclusion gates (populated by evolve Step 3d scope narrowing
-        // from noiseContextHistory). Drop when caller lang/project appears in
-        // the entry's exclusion list.
-        if (Array.isArray(exp.scope?.lang_exclude) && callerLang) {
-          const excludes = exp.scope.lang_exclude.map((x) => String(x).toLowerCase().trim());
-          if (excludes.includes(callerLang) || excludes.includes(callerLangNorm)) return false;
-        }
-        if (Array.isArray(exp.scope?.project_exclude) && callerProjectSlug) {
-          const excludes = exp.scope.project_exclude.map((x) => String(x).toLowerCase().trim());
-          if (excludes.includes(callerProjectSlug)) return false;
-        }
-        // Lang gate. In STRICT collections (behavioral, selfqa) we require
-        // an explicit lang scope: unscoped seeds in those collections are
-        // legacy/cross-context bleed (1337/1442 behavioral seeds are C#,
-        // unscoped seeds are statistically near-certain wrong_repo). In
-        // permissive collections (principles) unscoped passes — they are
-        // intentional cross-cutting principles.
-        if (!exp.scope?.lang) {
-          if (isStrict && callerLang) return false;
-          return true;
-        }
-        return fileMatchesLang(exp.scope.lang);
-      } catch { return true; }
-    });
-  }
+  const applyScopeFilter = _scope.createFilter(sourceMeta, filePath, recallMode, strictProject,
+    projectFirst ? toolInput.command : null);
 
   const suppressionContext = { queryProjectSlug, queryDomain, actionKind };
 
@@ -490,14 +315,21 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     budgetRemoved: 0, budgeted: 0, sessionRemoved: 0,
   } : null;
   const observer = sampled ? candidateObserver(queryProjectSlug) : null;
-  function rankAndGate(rankCtx, logStages, [tier0, tier1, tier2] = [t0, t1, t2]) {
+  function rankAndGate(rankCtx, logStages, [tier0, tier1, tier2] = [t0, t1, t2], trace = null) {
     // Recall: preserve the RRF-fused order (hybridFuse already ranked); passive
     // hints use the penalty-weighted effective-score sort.
     const rankOpts = recallMode ? { preserveOrder: true } : (rankCtx ? { confidenceCtx: rankCtx } : {});
-    let q0 = _utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(tier0, COLLECTIONS[0].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[0].name);
-    let q1 = _utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(tier1, COLLECTIONS[1].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[1].name);
-    // Probationary T2 selection keeps the legacy confidence in v1 (spec §3 B3).
-    let q2 = _scoring.selectProbationaryT2Points(_utils.dedupePointsBySource(_scoring.rerankByQuality(applyScopeFilter(tier2, COLLECTIONS[2].name), queryDomain, queryProjectSlug, query, rankOpts), COLLECTIONS[2].name));
+    function rankTier(points, index) {
+      const name = COLLECTIONS[index].name;
+      const scoped = applyScopeFilter(points, name, trace);
+      const ranked = _scoring.rerankByQuality(scoped, queryDomain, queryProjectSlug, query, rankOpts);
+      const unique = _utils.dedupePointsBySource(ranked, name);
+      if (trace) trace.losses.duplicate += scoped.length - unique.length;
+      return unique;
+    }
+    let q0 = rankTier(tier0, 0);
+    let q1 = rankTier(tier1, 1);
+    let q2 = _scoring.selectProbationaryT2Points(rankTier(tier2, 2));
 
     let promptRemoved = 0;
     if (_intercept.isPromptHookPrecisionGate(toolName, sourceMeta)) {
@@ -522,6 +354,13 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
         preTool.ranked = q0.length + q1.length + q2.length;
         for (const { reason } of [...a1.removed, ...a2.removed]) {
           if (reason === 'wrong_repo' || reason === 'wrong_language' || reason === 'wrong_task') preTool[reason]++;
+          if (reason === 'ambiguous_checkout') preTool.ambiguousCheckout = (preTool.ambiguousCheckout || 0) + 1;
+        }
+      }
+      if (trace) {
+        for (const { reason } of [...a1.removed, ...a2.removed]) {
+          const bucket = ['wrong_repo', 'wrong_language', 'wrong_task'].includes(reason) ? reason : 'otherAction';
+          trace.losses[bucket] = (trace.losses[bucket] || 0) + 1;
         }
       }
       q1 = a1.kept; q2 = a2.kept;
@@ -535,6 +374,10 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     const s1 = _noise.filterNoiseSuppressedPoints(q1, suppressionContext);
     const s2 = _noise.filterNoiseSuppressedPoints(q2, suppressionContext);
     const noiseSuppressed = [...s0.suppressed, ...s1.suppressed, ...s2.suppressed];
+    if (trace) {
+      trace.losses.noise = noiseSuppressed.length;
+      trace.losses.prompt = promptRemoved;
+    }
     if (preTool && logStages) preTool.noiseRemoved = noiseSuppressed.length;
     if (logStages && noiseSuppressed.length > 0) {
       for (const [reason, count] of Object.entries(noiseSuppressed.reduce((acc, item) => { acc[item.reason] = (acc[item.reason] || 0) + 1; return acc; }, {}))) {
@@ -606,11 +449,12 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     const combinedBudget = budgetFor(0) + budgetFor(1) + budgetFor(2);
     const rejected = options.collectDisplayOrder && sourceMeta?.project_slug ? [] : null;
     const primaryOpts = rejected ? { ...fmtOpts, confidenceRejected: rejected } : fmtOpts;
-    lines = _format.applyBudget(_format.formatPoints(ordered, primaryOpts), combinedBudget);
+    const rendered = _format.formatPoints(ordered, primaryOpts);
+    lines = _format.applyBudget(projectFirst ? preferLocal(rendered, pointByLine) : rendered, combinedBudget);
     if (rejected) {
       try {
         const v1 = renderRecallV1(ordered, combinedBudget, sourceMeta.project_slug,
-          toolInput.command, rejected, pointByLine);
+          toolInput.command, rejected, pointByLine, projectFirst);
         if (options.serveConfidenceV1 === true) {
           confidenceBaseline = recallSummary(lines, pointByLine);
           lines = v1.lines;
@@ -674,7 +518,9 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   // separately so the analyzer can count what the agent actually saw.
   const graphLineIds = [];
   try {
-    const allIds = [...r0, ...r1, ...r2].map(p => p.id).filter(Boolean);
+    const roots = projectFirst ? lines.map(line => pointByLine.get(line)).filter(Boolean) : [...r0, ...r1, ...r2];
+    const sharedOnly = projectFirst && roots.some(p => p._sharedPrinciple);
+    const allIds = roots.map(p => p.id).filter(Boolean);
     const seenIds = new Set(allIds);
     for (const rid of allIds) {
       const edges = _graph.getEdgesForId(rid);
@@ -686,7 +532,8 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
           const found = await _qdrant.fetchPointById(coll.name, targetId);
           if (found) {
             const graphPoint = { ...found, score: (found.score || 0.5) * edge.weight * 0.8, _collection: coll.name, _graphEdge: edge.type };
-            const scopedGraphPoints = strictProject ? applyScopeFilter([graphPoint], coll.name) : [graphPoint];
+            const scopedGraphPoints = applyScopeFilter([graphPoint], coll.name)
+              .filter(p => !projectFirst || p._sharedPrinciple === sharedOnly);
             const graphGate = _intercept.filterPromptHookPoints(scopedGraphPoints, toolName, sourceMeta);
             promptPrecisionRemoved += graphGate.removed.length;
             lines.push(..._format.applyBudget(_format.formatPoints(graphGate.kept, fmtOpts), 600));
@@ -771,25 +618,21 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   let projectShadow;
   if (projectProbe) {
     const { status, searchMs, pools } = await projectProbe;
-    projectShadow = { status, searchMs };
+    const diagnostics = process.env.EXPERIENCE_PROJECT_DIAGNOSTICS === 'v1';
+    projectShadow = { status, searchMs, ...(diagnostics ? { diagnostics: 1 } : {}) };
     if (status === 'ok') {
       try {
         const started = Date.now();
         const depths = [8, 16, 32].map(k => {
-          const tiers = pools.map(pool => pool.slice(0, k).filter(point => matchesProject(point, queryProjectSlug)));
-          const { r1: first, r2: second } = rankAndGate(confidenceCtx, false, [[], tiers[0], tiers[1]]);
-          const eligible = new Set(), above = new Set();
-          _format.formatPoints([...first, ...second], {
-            confidenceCtx,
-            onCandidate(point) { eligible.add(_utils.pointSourceKey(point)); },
-            onLine(line, point) { above.add(_utils.pointSourceKey(point)); },
-          });
-          const added = keys => [...keys].filter(key => !observer.keys.has(key)).length;
-          return { k, retrieved: tiers[0].length + tiers[1].length, eligible: eligible.size,
-            added: added(eligible), aboveFloor: above.size, addedAboveFloor: added(above) };
+          const raw = pools.map(pool => pool.slice(0, k));
+          const tiers = raw.map(pool => pool.map(p => _scope.checkoutPoint(p, binding))
+            .filter(point => _scope.matchesProject(point, queryProjectSlug)));
+          const rejected = raw[0].length + raw[1].length - tiers[0].length - tiers[1].length;
+          const rank = trace => rankAndGate(confidenceCtx, false, [[], tiers[0], tiers[1]], trace);
+          return _shadow.evaluate({ k, tiers, rank, rejected, confidenceCtx, query, primary: observer.keys, diagnostics });
         });
-        projectShadow = { status, searchMs, depths, rankMs: Date.now() - started };
-      } catch { projectShadow = { status: 'invalid', searchMs }; }
+        projectShadow = { ...projectShadow, depths, rankMs: Date.now() - started };
+      } catch { projectShadow = { ...projectShadow, status: 'invalid' }; }
     }
   }
   _activity.activityLog({

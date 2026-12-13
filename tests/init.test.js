@@ -123,3 +123,13 @@ test('both thin installers include the standalone tool outcome classifier', () =
   assert.match(require('node:fs').readFileSync(require.resolve('../.experience/setup-thin-client.sh'), 'utf8'),
     /THIN_SAFE_SRC=\([^)]*\btool-outcome\.js\b/);
 });
+
+test('both thin installers ship the decision adapters and continuity dependency', () => {
+  const setup = require('node:fs').readFileSync(require.resolve('../.experience/setup-thin-client.sh'), 'utf8');
+  const files = setup.match(/THIN_SAFE_SRC=\(([^)]*)\)/)[1].split(/\s+/);
+  for (const file of ['decision-experience.js', 'decision-continuity.js', 'agy-decision.js',
+    'codex-decision.js', 'correction-lessons.js', 'evidence-rules.js']) {
+    assert.ok(init.THIN_SAFE_SRC.includes(file), 'Node installer missing ' + file);
+    assert.ok(files.includes(file), 'Bash installer missing ' + file);
+  }
+});

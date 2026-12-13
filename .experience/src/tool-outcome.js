@@ -176,7 +176,18 @@ function strictOutcome({ hookEvent, toolName, toolResponse, runtime, exitCode })
   return { failure: 'unknown', outcomeEvidence: raw ? 'text_only' : 'no_signal' };
 }
 
+// Keep sourceKind stable. The platform tag is separate from the runtime
+// family used to classify outcomes and join pre/post records.
+function sourceRuntime(override, env = process.env, data = {}, platform = process.platform) {
+  if (override) return override;
+  const agent = detectHookRuntime(null, env, data);
+  if (agent && agent !== 'codex') return agent;
+  if (env.WSL_DISTRO_NAME) return 'codex-wsl';
+  return { darwin: 'codex-macos', win32: 'codex-windows', linux: 'codex-linux' }[platform] || 'codex';
+}
+
 module.exports = {
+  sourceRuntime,
   preToolIdentity,
   strictOutcome,
   FAILURE_HOOK_EVENTS,

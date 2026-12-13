@@ -851,6 +851,11 @@ async function runBackfillExtractor(options = {}) {
 async function main() {
   const args = process.argv.slice(2);
   const isBackfill = args.includes('--backfill') || process.env.MUONROI_EXP_MODE === 'backfill';
+  if (!isBackfill && !process.stdin.isTTY && !process.env.CLAUDE_PROJECT_DIR &&
+      !process.env.CLAUDE_CODE_SESSION_ID && !process.env.GEMINI_SESSION_ID) {
+    try { await require('./src/correction-lessons').stop(process.stdin); }
+    catch { /* Optional local checks never block the stop hook. */ }
+  }
   const result = isBackfill ? await runBackfillExtractor() : await runStopExtractor();
 
   try {

@@ -298,6 +298,7 @@ process.stdin.on('end', async () => {
     let fromCache = false;
     const sessionId = data.session_id || null;
     const holdoutControl = slug && localHoldoutArm(sessionId) === 'control';
+    let control = holdoutControl;
     if (holdoutControl) {
       debugLog({ stage: 'experiment_control', slug, note: 'no brief' });
     } else if (slug) {
@@ -305,20 +306,31 @@ process.stdin.on('end', async () => {
       if (cached && !cached.experimentActive && remoteRecalledArm(sessionId) !== 'control') { text = cached.text || null; fromCache = true; }
       else {
         const mute = suppressHookOutput();
-        const fetched = await withTimeout(fetchBrief(slug, cwd, { sourceSession: sessionId, sourceRuntime: RUNTIME_OVERRIDE || null }), INTERCEPT_TIMEOUT_MS);
+        const fetched = await withTimeout(fetchBrief(slug, cwd, { sourceSession: sessionId, sourceRuntime: _loadInstalled('src/tool-outcome.js')?.sourceRuntime?.(RUNTIME_OVERRIDE, process.env, data) || RUNTIME_OVERRIDE || null }), INTERCEPT_TIMEOUT_MS);
         const muted = mute.restore();
         if (muted.length > 0) {
           debugLog({ stage: 'suppressed_output', count: muted.length, preview: muted.map(m => m.text).join('').slice(0, 240) });
         }
         const marked = fetched && typeof fetched === 'object';
         text = marked ? fetched.text : fetched;
-        if (marked && fetched.experiment.arm === 'control') debugLog({ stage: 'experiment_control', slug, note: 'no brief' });
+        if (marked && fetched.experiment.arm === 'control') {
+          control = true;
+          debugLog({ stage: 'experiment_control', slug, note: 'no brief' });
+        }
         if (text) writeClientCache(slug, text, marked);
       }
     }
 
     debugLog({ stage: 'done', slug, hasBrief: !!text, hasProfile: !!profileBlock, fromCache });
-    const additionalContext = [profileBlock, text].filter(Boolean).join('\n\n');
+    let pending = '';
+    if (!control && remoteRecalledArm(sessionId) !== 'control' && localHoldoutArm(sessionId) !== 'control') {
+      if (process.env.CLAUDE_PROJECT_DIR || process.env.CLAUDE_CODE_SESSION_ID) {
+        pending = _loadInstalled('src/decision-experience.js')?.guidance(data, null, null, 'claude') || '';
+      } else if (!RUNTIME_OVERRIDE || RUNTIME_OVERRIDE === 'codex') {
+        pending = _loadInstalled('src/codex-decision.js')?.guidance(data, null, null) || '';
+      }
+    }
+    const additionalContext = [pending, profileBlock, pending ? null : text].filter(Boolean).join('\n\n');
     if (additionalContext) {
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: {

@@ -130,6 +130,7 @@ function detectFrameworkFromProject(filePath) {
 
 function normalizeTechLabel(label) {
   const normalized = String(label || '').trim().toLowerCase();
+  if (normalized === 'any') return 'all'; // Match the Qdrant and nested language gates.
   if (!normalized) return '';
   if (normalized === 'typescript react' || normalized === 'typescript') return 'typescript';
   if (normalized === 'javascript react' || normalized === 'javascript') return 'javascript';

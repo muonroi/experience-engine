@@ -370,6 +370,12 @@ THIN_SAFE_SRC=(
   risk-triggers.js
   pretool-risk.js
   tool-outcome.js
+  decision-experience.js
+  decision-continuity.js
+  agy-decision.js
+  codex-decision.js
+  correction-lessons.js
+  evidence-rules.js
   surface-trigger.js
   signal-detector.js
   profile-model.js

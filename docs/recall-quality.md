@@ -273,3 +273,60 @@ display a suggestion or credit a hit. Coverage alone does not establish usefulne
 
 A legacy pre-hook inference is marked by `runtimeEvidence=legacy_tool_id`.
 Keep `outcomeEvidence=text_only` unknown for Codex Bash even when stdout looks like JSON.
+
+### Diagnosing empty project pools and comparing attention
+
+Set `EXPERIENCE_PROJECT_DIAGNOSTICS=v1` on the brain alongside the two project
+experiment flags. Removing only this flag restores counts-only project probes.
+No new search or embedding is needed on a hook. Serving results, budgets and
+hit tracking never use either experimental ranking or the relaxed scope pass.
+
+At each tier prefix (8, 16 or 32) `rejectedProject` counts invalid or conflicting
+project identities before the measured pool. For the remaining candidates the
+first rejection wins. The sum of `losses` and `aboveFloor` must equal `retrieved`.
+Losses cover missing action context, scope, explicit exclusions, duplicate
+sources, action relevance, noise, formatting, confidence, safety, integrity and
+the final score floor. The floor is accounted last so a suppressed entry below
+the threshold cannot masquerade as a recoverable low score. `eligible` includes
+below-floor candidates that passed all integrity gates. Counts are appearances,
+not unique lessons. Do not sum nested depths.
+
+At depth 32, `allowMissing` reruns the same gates on the same candidates. Only
+the missing lesson language check may change, for a consistent exact project
+without exclusion lists. A missing caller context, explicit mismatches, unsafe
+content and learned noise remain blocked. Gains and losses are measured by
+collection and point ID in memory. No relaxed candidate enters attention.
+The difference between eligible and above-floor counts gives a second
+counterfactual for removing the score floor without exposing a hint.
+
+The QKV comparison uses fixed features, not a trained model. Q and K combine
+the existing dense similarity and a 64-dimensional signed projection of query
+and trigger terms. The logit is sqrt(64) times (0.75 cosine + 0.25 term cosine),
+equivalent to scaled dot product for concatenated, rescaled normalized features.
+Projected remedy terms form V, scaled by prior validations from 0.5 to 1.
+The context is the softmax-weighted sum of V over eligible candidates.
+QK adds 0.05 times the logit to the effective score. QKV also adds 0.18 times
+the dot product of each V with that context. These coefficients are pilot
+choices. Compare against both QK alone and the current project ordering.
+`base`, `qk` and `qkv` are zero-based indices in that ordering, masked to the
+current floor. `preFloor` is the QKV winner before the floor. Ties use input
+order. A -1 means no selection. The baseline is prior to display budgeting and
+session deduplication. The new fields contain no raw IDs, text, or vectors.
+
+Run these commands on the brain under the service account, from a source checkout.
+
+```sh
+node tools/exp-project-replay.js --scope 289
+node tools/exp-project-replay.js --live 1000
+```
+
+The first command takes the earliest retained legacy samples for this user. It
+compares current scoped payloads against the widest logged count. It skips
+failed probes, count drift and pools too large to reconstruct without vectors.
+Equal counts cannot prove unchanged membership. The tool reconstructs only the
+scope stage. Legacy logs lack exact command inputs, scores and the candidate
+order required to replay later decisions. The second command reports recent
+live diagnostics, including errors and p95 timings. Its context groups indicate
+whether language and an extracted path were available. Neither coverage nor
+rank disagreement establishes usefulness. Require independent quality labels
+and multiple sessions before changing any serving rule.

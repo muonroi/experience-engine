@@ -592,7 +592,7 @@ test('opt-in pretool sample sees valid low-score points, never changes output or
 test('project probe counts only additional same-project points and never serves them', async () => {
   const activity = require(path.join(SRC, 'activity.js'));
   const oldLog = activity.activityLog, oldSearch = _qdrant.searchCollection;
-  const flags = ['EXPERIENCE_PRETOOL_SAMPLE', 'EXPERIENCE_PROJECT_SHADOW'];
+  const flags = ['EXPERIENCE_PRETOOL_SAMPLE', 'EXPERIENCE_PROJECT_SHADOW', 'EXPERIENCE_PROJECT_DIAGNOSTICS'];
   const saved = flags.map(key => process.env[key]);
   const rows = [], probes = [];
   const candidate = (id, project = 'golden-app', score = 0.95) => {
@@ -610,6 +610,18 @@ test('project probe counts only additional same-project points and never serves 
       if (mode === 'error') throw new Error('unavailable');
       if (mode === 'timeout') return new Promise(() => {});
       if (name !== 'experience-behavioral') return [];
+      if (mode === 'gates') {
+        const patch = (id, fields) => {
+          const p = candidate(id);
+          p.payload.json = JSON.stringify({ ...JSON.parse(p.payload.json), ...fields });
+          return p;
+        };
+        return [candidate(901), candidate(902), candidate(903, 'other'),
+          patch(904, { scope: { project_slug: 'golden-app' } }),
+          patch(905, { scope: { lang: 'python', project_slug: 'golden-app' } }),
+          patch(906, { scope: { project_slug: 'golden-app', project_exclude: ['golden-app'] } }),
+          patch(907, { superseded: true }), patch(908, { solution: '' })];
+      }
       return [candidate(901), ...Array.from({ length: 7 }, (_, i) => candidate(902 + i, 'other')),
         candidate(909), candidate(910, 'golden-app', 0.01)];
     };
@@ -620,6 +632,7 @@ test('project probe counts only additional same-project points and never serves 
         { ...TS_META('sample-session'), lang: 'JavaScript' }, { toolUseId: 'test-001', ...opts });
       return { result, calls: clone(calls) };
     };
+    delete process.env[flags[2]];
     process.env[flags[0]] = 'v1';
     delete process.env[flags[1]];
     const baseline = await run();
@@ -639,6 +652,34 @@ test('project probe counts only additional same-project points and never serves 
     await run({ hookEvent: 'PostToolUse' });
     await run({ toolUseId: '' });
     assert.equal(probes.length, 2);
+    assert.equal(shadow.diagnostics, undefined);
+    process.env[flags[2]] = 'v1';
+    await run({ recallMode: true });
+    assert.equal(probes.length, 2);
+    assert.deepEqual(await run(), baseline);
+    const diag = rows.at(-1).projectShadow;
+    assert.equal(diag.diagnostics, 1);
+    assert.equal(diag.status, 'ok');
+    assert.equal(probes.length, 4);
+    const widest = diag.depths.at(-1);
+    assert.equal(widest.rejectedProject, 7);
+    assert.equal(widest.qkv.n, 3);
+    assert.equal(widest.losses.belowFloor, 1);
+    assert.equal(widest.aboveFloor, 2);
+    assert.doesNotMatch(JSON.stringify(diag), /private|golden-app|fixture|sample-session/);
+    mode = 'gates';
+    assert.deepEqual(await run(), baseline);
+    const view = rows.at(-1).projectShadow.depths.at(-1);
+    assert.equal(view.losses.missingLanguage, 1);
+    assert.equal(view.losses.language, 1);
+    assert.equal(view.losses.excludedProject, 1);
+    assert.equal(view.losses.missingSolution, 1);
+    assert.equal(view.rejectedProject, 1);
+    assert.equal(view.qkv.n, 2);
+    assert.equal(view.allowMissing.reasons.excludedProject, 1);
+    assert.equal(view.allowMissing.reasons.language, 1);
+    assert.equal(view.allowMissing.gained, 1);
+    assert.equal(probes.length, 6);
     mode = 'error';
     assert.deepEqual(await run(), baseline);
     assert.equal(rows.at(-1).projectShadow.status, 'unavailable');

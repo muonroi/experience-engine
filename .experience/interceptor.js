@@ -158,7 +158,7 @@ function buildToolRiskGate(tool, toolInput, cwd, session) {
 }
 
 function buildSourceMeta(data, toolInput) {
-  const runtime = RUNTIME_OVERRIDE || (process.env.WSL_DISTRO_NAME ? 'codex-wsl' : 'codex-windows');
+  const runtime = _loadInstalled('src/tool-outcome.js')?.sourceRuntime?.(RUNTIME_OVERRIDE, process.env, data) || RUNTIME_OVERRIDE || 'codex';
   const meta = {
     sourceKind: RUNTIME_OVERRIDE ? `${RUNTIME_OVERRIDE}-hook` : 'codex-hook',
     sourceRuntime: runtime,
@@ -264,6 +264,16 @@ function _markHintsDelivered(session, fingerprint, hintIds) {
   _saveDelivered(state);
 }
 
+function decisionFor(data, tool, input) {
+  if (process.env.CLAUDE_PROJECT_DIR || process.env.CLAUDE_CODE_SESSION_ID) {
+    return _loadInstalled('src/decision-experience.js')?.guidance(data, tool, input) || '';
+  }
+  if (!RUNTIME_OVERRIDE || RUNTIME_OVERRIDE === 'codex') {
+    return _loadInstalled('src/codex-decision.js')?.guidance(data, tool, input) || '';
+  }
+  return '';
+}
+
 function emitPreToolUseGuidance(data, tool, additionalContext = '', extras) {
   const isGemini = !!(process.env.GEMINI_SESSION_ID || process.env.GEMINI_PROJECT_DIR)
     || /^(run_shell_command|write_file|edit_file|replace_in_file)$/.test(tool || '');
@@ -280,13 +290,29 @@ function emitPreToolUseGuidance(data, tool, additionalContext = '', extras) {
   }
 
   if (isCodex) {
+    // A keyword warning belongs in the UI. Only recognised native threads
+    // receive local decisions and ranked advice in model-visible context.
+    if (_loadInstalled('src/codex-decision.js')?.native?.(data)) {
+      const context = [extras?.decision, extras?.uiOnly ? '' : additionalContext].filter(Boolean).join('\n');
+      if (context) process.stdout.write(JSON.stringify({
+        hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: context },
+      }));
+      else if (additionalContext) process.stdout.write(JSON.stringify({ systemMessage: additionalContext }));
+      return;
+    }
     if (additionalContext) {
       process.stdout.write(JSON.stringify({ systemMessage: additionalContext }));
     }
     return;
   }
 
-  if (!additionalContext) return;
+  const decision = extras?.decision || '';
+  const emitDecisionOnly = () => {
+    if (decision) process.stdout.write(JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: decision },
+    }));
+  };
+  if (!additionalContext) return emitDecisionOnly();
 
   // Claude path. v2.1.9+ honors hookSpecificOutput.additionalContext on
   // PreToolUse, so we just emit it directly. Session-scoped delivered-hints
@@ -304,7 +330,7 @@ function emitPreToolUseGuidance(data, tool, additionalContext = '', extras) {
     if (undelivered.length === 0) {
       // Every hint in this batch was already surfaced for this exact
       // (tool, args) in the current session — skip re-injection.
-      return;
+      return emitDecisionOnly();
     }
     _markHintsDelivered(session, fingerprint, undelivered);
   }
@@ -326,7 +352,7 @@ function emitPreToolUseGuidance(data, tool, additionalContext = '', extras) {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'allow',
-      additionalContext: contextToEmit,
+      additionalContext: [decision, contextToEmit].filter(Boolean).join('\n'),
     }
   }));
 }
@@ -490,10 +516,18 @@ process.stdin.on('end', async () => {
         resolve(null);
       }, INTERCEPT_TIMEOUT_MS);
     });
-    const resultMeta = await Promise.race([resultPromise, timeoutPromise]);
-    const mutedOutput = mute.restore();
-    mute = null;
-    clearTimeout(timer);
+    let resultMeta;
+    let mutedOutput;
+    try {
+      resultMeta = await Promise.race([resultPromise, timeoutPromise]);
+    } catch (error) {
+      debugLog({ stage: 'intercept_failed', tool, reason: error?.name || 'unknown' });
+      activityLog({ stage: 'intercept_failed', tool, ...sourceMeta });
+    } finally {
+      clearTimeout(timer);
+      mutedOutput = mute.restore();
+      mute = null;
+    }
     if (mutedOutput.length > 0) {
       debugLog({
         stage: 'suppressed_output',
@@ -510,7 +544,10 @@ process.stdin.on('end', async () => {
       });
     }
     if (timedOut || !resultMeta) {
-      emitPreToolUseGuidance(data, tool);
+      // A remote failure must not erase an already reviewed local check.
+      const decision = resolveExperimentArm(sourceMeta.sourceSession, null) !== 'control'
+        ? decisionFor(data, tool, toolInput) : '';
+      emitPreToolUseGuidance(data, tool, '', { decision });
       process.exitCode = 0; return;
     }
     const result = resultMeta?.suggestions ?? (typeof resultMeta === 'string' ? resultMeta : null);
@@ -594,16 +631,20 @@ process.stdin.on('end', async () => {
     // one-line nudge naming the trigger so the agent can recall or explicitly skip.
     // Not for a holdout control session: an empty hint set there is the
     // experiment, not a gap to nudge about.
-    if (surfacedIds.length === 0 && resolveExperimentArm(sourceMeta.sourceSession, resultMeta?.experiment) !== 'control') {
+    const control = resolveExperimentArm(sourceMeta.sourceSession, resultMeta?.experiment) === 'control';
+    const decision = control ? '' : decisionFor(data, tool, toolInput);
+    let uiOnly = false;
+    if (!decision && surfacedIds.length === 0 && !control) {
       const gate = buildToolRiskGate(tool, toolInput, data.cwd || process.cwd(), sourceMeta.sourceSession);
       if (gate) debugLog({ stage: 'risk_gate', tool, decision: gate.decision, sourceSession: sourceMeta.sourceSession, ...telemetry });
       if (gate?.line) {
+        uiOnly = true;
         activityLog({ stage: 'risk_gate', tool, kind: gate.top.kind, topic: gate.top.topic, ...sourceMeta });
         outputText = outputText ? outputText + '\n---\n' + gate.line : gate.line;
       }
     }
 
-    emitPreToolUseGuidance(data, tool, outputText, { toolInput, surfacedIds });
+    emitPreToolUseGuidance(data, tool, control ? '' : outputText, { toolInput, surfacedIds, decision, uiOnly });
   } catch (error) {
     try {
       if (typeof mute?.restore === 'function') mute.restore();

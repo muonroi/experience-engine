@@ -175,6 +175,20 @@ function fileExists(p) {
 const isCanonicalSlug = isCanonicalProjectSlug;
 
 function dirSlugToProjectSlug(dirSlug) {
+  // Encoded workspace names can have multiple hyphens. Require an exact
+  // operator pin, an existing worktree and a matching Git identity.
+  const pins = require('./config').getConfig().projectCheckouts;
+  if (Array.isArray(pins)) {
+    const candidates = pins.filter(p => typeof p?.root === 'string' && p.root.startsWith('/') &&
+      p.root.replace(/[^a-zA-Z0-9]/g, '-') === dirSlug);
+    if (candidates.length === 1) {
+      const { root, slug, legacy } = candidates[0];
+      if (isCanonicalSlug(slug) && root.endsWith('/' + legacy) && fileExists(path.join(root, '.git/config')) &&
+          require('../source-meta-enrich').detectProjectSlug(root) === slug) return slug;
+      return null;
+    }
+    if (candidates.length > 1) return null;
+  }
   const realPath = dirSlugToRealPath(dirSlug);
   // dirSlugToRealPath returns a BEST-EFFORT path even when nothing on disk
   // matches, so extractProjectSlug on it happily invents a canonical-looking

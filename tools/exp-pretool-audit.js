@@ -9,7 +9,7 @@ const { isMutatingTool } = require('../.experience/src/tool-outcome');
 
 function runtimeOf(row) {
   const rt = String(row.runtime || row.sourceRuntime || '').trim().toLowerCase();
-  if (['codex', 'codex-windows', 'codex-wsl'].includes(rt)) return 'codex';
+  if (['codex', 'codex-windows', 'codex-wsl', 'codex-macos', 'codex-linux'].includes(rt)) return 'codex';
   if (['claude', 'claude-code'].includes(rt)) return 'claude-code';
   return ['gemini', 'antigravity', 'opencode'].includes(rt) ? rt : 'unknown';
 }

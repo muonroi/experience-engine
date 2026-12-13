@@ -406,7 +406,7 @@ function buildSourceMeta(data, _toolInput) {
   // inside a TS CLI repo).
   const meta = {
     sourceKind: RUNTIME_OVERRIDE ? `${RUNTIME_OVERRIDE}-hook` : 'codex-hook',
-    sourceRuntime: RUNTIME_OVERRIDE || (process.env.WSL_DISTRO_NAME ? 'codex-wsl' : 'codex-windows'),
+    sourceRuntime: _loadInstalled('src/tool-outcome.js')?.sourceRuntime?.(RUNTIME_OVERRIDE, process.env, data) || RUNTIME_OVERRIDE || 'codex',
     sourceSession: data?.session_id || process.env.CODEX_SESSION_ID || null,
   };
   if (_promptEnricher) {
@@ -488,6 +488,13 @@ process.stdin.on('end', async () => {
     // Codex sends: { hook_event_name, session_id, cwd, ... }
     // The prompt text location may vary — check common fields
     const prompt = data.user_prompt || data.prompt || data.message || '';
+    if (resolveExperimentArm(data.session_id, null) !== 'control') {
+      if (process.env.CLAUDE_PROJECT_DIR || process.env.CLAUDE_CODE_SESSION_ID) {
+        _loadInstalled('src/decision-experience.js')?.guidance?.(data, null, prompt);
+      } else if (!RUNTIME_OVERRIDE || RUNTIME_OVERRIDE === 'codex') {
+        _loadInstalled('src/codex-decision.js')?.guidance?.(data, null, prompt);
+      }
+    }
     // Antigravity transcript reconstruction: anchor the session with the user
     // prompt. Best-effort, guarded; runs before the trivial-prompt skip so the
     // transcript stays faithful to what the user actually asked.

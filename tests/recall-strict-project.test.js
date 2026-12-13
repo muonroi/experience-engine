@@ -309,3 +309,112 @@ test('V1 is server-controlled, displays only eligible additions and records exac
   assert.equal((await http(req)).body.count, 0);
   assert.deepEqual(lastRecallEvent().confidenceShadow, prior);
 });
+
+test('passive any matches all in both gates without admitting arbitrary languages or excluded repos', () => {
+  const { queryFilter, createFilter } = require('../.experience/src/project-scope');
+  const meta = { project_slug: 'repo-a', lang: 'JavaScript' };
+  const filter = createFilter(meta, null);
+  const langs = queryFilter(meta, null).must.flatMap(c => c.should || [])
+    .filter(c => c.key === 'scope_lang').map(c => c.match.value);
+  assert.ok(langs.includes('any') && langs.includes('all'));
+  const scoped = (lang, extra = {}) => point(401, undefined, { scope: { lang, project_slug: 'repo-a', ...extra } });
+  const list = [scoped('any'), scoped('all'), scoped('C#'), scoped('ANY', { project_exclude: ['repo-a'] }), scoped('any', { lang_exclude: ['javascript'] })];
+  assert.deepEqual(filter(list, 'experience-principles'), list.slice(0, 2));
+  assert.deepEqual(filter([scoped(undefined)], 'experience-behavioral'), []);
+});
+
+test('one recent wrong_repo vote mutes only its reporter even in broad recall and graph expansion', async () => {
+  reset();
+  const vote = (age, project = 'repo-a', reason = 'wrong_repo') =>
+    ({ ts: new Date(Date.now() - age).toISOString(), verdict: 'IRRELEVANT', reason, project_slug: project });
+  const lesson = (n, ...history) => point(n, 'repo-b', { noiseContextHistory: history });
+  points = [point(410, 'repo-a'), lesson(411, vote(1000)), lesson(412, vote(86401000)),
+    lesson(413, vote(0, 'repo-c')), lesson(414, vote(0, 'repo-a', 'wrong_task')),
+    lesson(415, vote(-60000)), lesson(416, vote(1000, 'repo-b'))];
+  graphPoints = [lesson(417, vote(1000))];
+  const a = await recall('repo-a', false);
+  assert.doesNotMatch(a.suggestions, /LESSON_411|LESSON_417/);
+  for (const n of [412,413,414,415,416]) assert.match(a.suggestions, new RegExp('LESSON_' + n));
+  assert.ok(!surfaces.includes(points[1].id));
+  assert.match((await recall('repo-b', false)).suggestions, /LESSON_411/);
+  assert.match((await recall('repo-b', true)).suggestions, /LESSON_416/);
+});
+
+test('HTTP recall gives project results priority, excludes weak, foreign and contradictory entries and supports explicit broad search', async t => {
+  reset();
+  const original = qdrant.searchCollection;
+  t.after(() => { qdrant.searchCollection = original; });
+  const home = { ...point(420, 'repo-a'), score: 0.72 };
+  const shared = { ...point(421), _collection: 'experience-principles' };
+  points = [point(422,'repo-b'), { ...point(423,'repo-a'), score: 0.25 }, point(424,'repo-a',{ _projectSlug: 'repo-b' })];
+  graphPoints = [point(425,'repo-b')];
+  qdrant.searchCollection = async (name, vector, k, signal, filter) => {
+    if (name === 'experience-principles') return structuredClone([shared]);
+    if (name !== 'experience-behavioral') return [];
+    const exact = filter?.must?.some(c => c.key === 'scope_project_slug' && c.match.value === 'repo-a');
+    return structuredClone(exact ? [home] : points);
+  };
+  const req = { query: 'runtime conventions', project_slug: 'repo-a' };
+  const local = await http(req);
+  assert.equal(local.status, 200);
+  assert.match(local.body.text || '', /LESSON_420/);
+  assert.deepEqual(surfaces, [home.id]);
+  assert.doesNotMatch(local.body.text, /LESSON_42[1-5]/);
+  const broad = await http({ ...req, project_first: false });
+  assert.match(broad.body.text, /LESSON_422/);
+  assert.equal((await http({ ...req, project_first: 'false' })).status, 400);
+  assert.doesNotMatch((await http({ ...req, strict_project: true, project_first: false })).body.text || '', /LESSON_421|LESSON_422/);
+});
+
+test('only a relevant shared principle can fill an empty local answer, even when graph neighbours exist', async t => {
+  reset();
+  const original = qdrant.searchCollection;
+  t.after(() => { qdrant.searchCollection = original; });
+  points = [point(430, 'repo-a', { superseded: true }), point(431, 'repo-b'), point(432)];
+  graphPoints = [point(433, 'repo-b')];
+  const generic = { ...point(434), _collection: 'experience-principles' };
+  qdrant.searchCollection = async (name, ...rest) => name === 'experience-principles'
+    ? structuredClone([generic]) : original(name, ...rest);
+  const req = { query: 'runtime conventions', project_slug: 'repo-a' };
+  assert.deepEqual((await http(req)).body.entries.map(e => e.id), [generic.id]);
+  generic.score = 0.43;
+  generic.payload.json = JSON.stringify({ solution: 'runtime conventions', confidence: 0.99, hitCount: 10 });
+  assert.equal((await http(req)).body.count, 0);
+});
+
+test('project-first guards supplementary search failure and synthetic lexical scores', async t => {
+  reset();
+  const original = qdrant.searchCollection, sparse = qdrant.searchCollectionSparse;
+  t.after(() => { qdrant.searchCollection = original; qdrant.searchCollectionSparse = sparse; });
+  qdrant.searchCollection = async (name, vector, k, signal, filter, opts) => {
+    if (opts?.remoteOnly) throw new Error('supplement unavailable');
+    return name === 'experience-behavioral' ? [point(440, 'repo-b')] : [];
+  };
+  qdrant.searchCollectionSparse = async name => name === 'experience-behavioral' ?
+    [point(441, 'repo-a', { solution: 'Check binary permissions before restore' }),
+      point(442, 'repo-a', { solution: 'No shared words' })] : [];
+  const { body } = await http({ query: 'binary permissions', project_slug: 'repo-a' });
+  assert.deepEqual(body.entries.map(e => e.id), [point(441).id]);
+});
+
+test('graph neighbours cannot bypass project-first scope or recent feedback', async () => {
+  reset();
+  points = [point(450, 'repo-a')];
+  graphPoints = [point(451, 'repo-b'), point(452,'repo-a'), point(453, undefined)];
+  const { body } = await http({ query: 'graph scope', project_slug: 'repo-a' });
+  assert.match(body.text, /LESSON_452/);
+  assert.doesNotMatch(body.text, /LESSON_451|LESSON_453/);
+});
+
+test('wildcard survives action and noise checks while specific language and project mismatches remain blocked', () => {
+  const { filterByActionRelevance } = require('../.experience/src/intercept');
+  const { inferLanguageMismatch } = require('../.experience/src/noise');
+  const input = { file_path: '/home/me/repo-a/src/app.js' };
+  const meta = { cwd: '/home/me/repo-a', project_slug: 'repo-a' };
+  for (const [lang, project, expected] of [['any','repo-a',1],['ALL','repo-a',1],['C#','repo-a',0],['any','repo-b',0]]) {
+    const scope = { lang, project_slug: project };
+    assert.equal(inferLanguageMismatch({ scope }, 'JavaScript'), lang === 'C#');
+    const batch = filterByActionRelevance([point(460, undefined, {scope})], 'experience-behavioral','Edit',input,meta);
+    assert.equal(batch.kept.length, expected);
+  }
+});

@@ -261,6 +261,9 @@ async function handleRecall(req, res) {
   if (body.strict_project !== undefined && typeof body.strict_project !== 'boolean') {
     return error(res, 'strict_project must be a boolean');
   }
+  if (body.project_first !== undefined && typeof body.project_first !== 'boolean') {
+    return error(res, 'project_first must be a boolean');
+  }
   const strictProject = body.strict_project === true;
   if (strictProject && ['project_slug', 'cwd'].some(key => body[key] !== undefined &&
     (typeof body[key] !== 'string' || !body[key].trim()))) {
@@ -301,7 +304,8 @@ async function handleRecall(req, res) {
   // Active recall = semantic-search mode. Reuses the intercept pipeline (embed →
   // search → rank → format → recordSurface) but with recallMode:true, which:
   //   - ranks by RAW COSINE (not the penalty-weighted effective score),
-  //   - drops positive scope gates unless strictProject requires exact project
+  //   - prefers the caller project and falls back to shared principles unless
+  //     explicitly broad. Strict mode always requires exact project
   //     identity before formatting, surface tracking, and graph expansion, and
   //   - bypasses the min-search-score floor (format.js GATE 2).
   // The score floor is a noise-control signal for PASSIVE hints — a deliberate
@@ -321,7 +325,7 @@ async function handleRecall(req, res) {
     { command: query, _promptHook: true },
     AbortSignal.timeout(fast ? 4000 : 8000),
     meta,
-    { recallMode: true, fast, strictProject, collectDisplayOrder: true,
+    { recallMode: true, fast, strictProject, projectFirst: body.project_first !== false, collectDisplayOrder: true,
       serveConfidenceV1: process.env.EXPERIENCE_ACTIVE_RECALL_CONFIDENCE === 'v1' }
   );
   const retrievalMs = Math.round(performance.now() - started);

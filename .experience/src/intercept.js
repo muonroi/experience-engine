@@ -178,6 +178,21 @@ function localFileTarget(file, cwd) {
   return !file.includes(':');
 }
 
+function checkoutTarget(root, tool, input) {
+  const within = p => typeof p === 'string' && (p === root || p.startsWith(root + '/')) &&
+    !/(?:^|\/)\.{1,2}(?:\/|$)|[\\~$`\0]/.test(p);
+  if (/^(?:Edit|Write|MultiEdit)$/.test(tool)) {
+    return !input?.command && !input?.cmd && within(_utils.extractProjectPath(input));
+  }
+  const cmd = input?.command || input?.cmd;
+  if (!/^(?:Bash|Shell)$/.test(tool) || typeof cmd !== 'string' || cmd.length > 65536 ||
+      /\b(?:pushd|popd|ssh|scp|rsync|chroot|eval)\b|(?:^|\s)-C\s|\.\.\/|[\\~$`\0]/.test(cmd)) return false;
+  const paths = [...cmd.matchAll(/(?:^|[\s"'=])(\/[^\s"';&|<>]*)/g)].map(m => m[1]);
+  if (!paths.length || !paths.every(within)) return false;
+  for (const m of cmd.matchAll(/\bcd\s+["']?([^\s"';&|]+)/g)) if (!within(m[1])) return false;
+  return within(_utils.extractProjectPath(input));
+}
+
 function assessHintUsage(surface, toolName, toolInput, runtimeMeta = {}) {
   // Older post-tool surfaces may carry the project only in scope. Use
   // the same identity as the pre-tool gate for file actions.
@@ -191,6 +206,23 @@ function assessHintUsage(surface, toolName, toolInput, runtimeMeta = {}) {
   const slug = runtimeMeta.project_slug;
   if (!_utils.isCanonicalProjectSlug(slug) || !runtimeMeta.cwd) return original;
   const project = slug.trim().toLowerCase();
+  const pin = require('./project-scope').checkout(runtimeMeta);
+  if (pin && original.reason === 'wrong_repo' && surface?.projectSlug === project &&
+      (!scopedProject || scopedProject === project)) {
+    const target = _utils.extractProjectPath(toolInput || {});
+    if (!checkoutTarget(pin.root, toolName, toolInput)) {
+      // A mixed script can mention several worktrees or expand variables.
+      // Neither deliver nor train wrong_repo from the longest-path heuristic.
+      if (!target || target === pin.root || target.startsWith(pin.root + '/')) {
+        return { ...original, reason: 'ambiguous_checkout', actionProject: null, abstain: true };
+      }
+      return original;
+    }
+    const local = assessAction(surface, toolName, toolInput, runtimeMeta, project);
+    if (!local.touched) return { ...local, abstain: true };
+    // Resolving a path is evidence of eligibility, never evidence of use.
+    return { ...local, touched: false, eligible: true, reason: fileAction ? 'localFile' : 'localCommand' };
+  }
   const cwd = runtimeMeta.cwd.replace(/\\/g, '/').replace(/\/+$/, '');
   const cwdProject = _utils.extractCanonicalProjectSlug(cwd);
   if (!_utils.isAbsolutePath(cwd) || (cwdProject && cwdProject !== project) ||
@@ -369,7 +401,7 @@ async function reconcilePendingHints(surfacedPoints, toolName, toolInput, meta =
 
     const assessment = assessHintUsage(pending, toolName, toolInput, meta);
     // Eligibility proves neither use nor rejection. Leave the TTL intact.
-    if (assessment.eligible) {
+    if (assessment.eligible || assessment.abstain) {
       results.pending.push({ collection: pending.collection, id: pending.id, count: pending.noTouchCount, reason: assessment.reason });
       continue;
     }

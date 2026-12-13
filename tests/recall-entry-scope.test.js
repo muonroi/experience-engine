@@ -76,7 +76,9 @@ test('/api/recall entries carry projectSlug + whitelisted scope {project_slug, l
       },
     }),
   ];
-  const { status, body } = await recall({ query: 'runtime conventions', project_slug: 'muonroi-cli', fast: true });
+  const request = { query: 'runtime conventions', project_slug: 'muonroi-cli', fast: true };
+  assert.equal((await recall(request)).body.count, 0);
+  const { status, body } = await recall({ ...request, project_first: false });
   assert.equal(status, 200);
   assert.equal(body.count, 1);
   const [entry] = body.entries;
