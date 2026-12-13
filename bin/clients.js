@@ -51,7 +51,8 @@ async function main(args) {
   if (cmd === 'client') {
     if (action && action !== 'status') await manager.manage(action, dir);
     const { id, name, version, auto, result, lastCheck } = manager.state(dir);
-    console.log(JSON.stringify({ id, name, version, auto, result, lastCheck }, null, 2));
+    const agents = require('../.experience/src/agent-hooks').status(path.dirname(dir));
+    console.log(JSON.stringify({ id, name, version, auto, result, lastCheck, agents }, null, 2));
     return;
   }
   const { clients } = await remote.requestJson('GET', '/api/clients', undefined);

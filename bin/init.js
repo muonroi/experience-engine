@@ -62,6 +62,7 @@ const THIN_SAFE_SRC = [
   'decision-experience.js',
   'decision-continuity.js',
   'agy-decision.js',
+  'agent-hooks.js',
   'codex-decision.js',
   'correction-lessons.js',
   'evidence-rules.js',
@@ -146,7 +147,7 @@ Options:
   --org-name SLUG      Org slug for cross-project hint filter
   --org-patterns LIST  Comma-sep repo patterns (glob ok)
   --hook-timeout MS    Client hook abort timeout in ms
-  --agents CSV         Subset of: claude,gemini,codex,opencode,antigravity
+  --agents CSV         Subset of: claude,gemini,codex,opencode,antigravity,agy
   --local              Force local mode (${DEFAULT_LOCAL_URL})
   --remote             Force remote mode (requires --server)
   --auto-update        Check npm daily in the background on remote hook activity
@@ -510,6 +511,11 @@ async function run(argv, io) {
 
   const home = os.homedir();
   const installDir = path.join(home, '.experience');
+  // The managed updater refuses links. Stop before copying into a shared profile.
+  if (fs.lstatSync(installDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    io.stderr.write('Shared .experience link detected. Run init from the owning profile.\n');
+    return 1;
+  }
   const configPath = path.join(installDir, 'config.json');
   const existingConfig = safeReadJson(configPath);
   const freshInstall = !existingConfig;
@@ -568,6 +574,8 @@ async function run(argv, io) {
   // so we never auto-wire an agent the user removed.
   const explicit = opts.agents.split(',').some(name => name.trim());
   registerHooks(installDir, opts, freshInstall || explicit ? 'full' : 'existing-only', log);
+  const agents = require('../.experience/src/agent-hooks').status(home);
+  log('  Hooks: ' + Object.entries(agents).map(([key, state]) => key + '=' + state).join(' '));
 
   const inj = injectAgentInstructions({ home, log });
   if (inj.injected > 0) log(`  ✓ Refreshed agent instructions in ${inj.injected} file(s)`);

@@ -373,6 +373,7 @@ THIN_SAFE_SRC=(
   decision-experience.js
   decision-continuity.js
   agy-decision.js
+  agent-hooks.js
   codex-decision.js
   correction-lessons.js
   evidence-rules.js

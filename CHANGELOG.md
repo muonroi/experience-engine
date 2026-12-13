@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-13
+
+- Added native Antigravity CLI registration, project briefs and per-agent registration
+  checks in `init` and `client status`. Use `--agents claude,codex,agy` on existing clients.
+- Preserve existing AGY hook groups and shared profile links. Respect both Codex hook
+  feature names and avoid duplicate feature sections on first install.
+- Included reviewed decision checks and continuity support across sessions for
+  opted-in projects. Project-specific checks still need local evidence and approval.
+
 ## [0.9.0] - 2026-12-13
 
 ### Managed clients

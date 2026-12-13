@@ -67,24 +67,35 @@ This is the cross-platform equivalent of `bash upgrade.sh --sync-only` and honor
 thin-client `config.json` (it POSTs to the configured remote brain). Run it on a schedule
 (cron / Task Scheduler) to keep the brain current.
 
-### Managed thin clients (0.9.0)
+### Managed thin clients (0.10.0)
 
-Each remote machine needs one bootstrap from the managed installer. For an existing
-thin client on Node.js 22 or newer, run the following from a trusted terminal.
-Choose a short, non-sensitive alias for each installation.
+On a fresh machine with Node.js 22+ and the agent CLIs installed, run this from a
+trusted terminal. Choose a short, non-sensitive device name. For a hosted brain,
+decline local Docker startup and enter the URL and credentials locally when prompted.
+Use this installer on clients only. It prunes full-brain modules.
 
 ```sh
-npx --yes @muonroi/experience-engine@latest init --remote --yes --auto-update --client-name dev-mac
+npx --yes @muonroi/experience-engine@latest init --agents claude,codex,agy --auto-update --client-name dev-mac
 npx --yes @muonroi/experience-engine@latest client status
 ```
 
-For a fresh machine, omit `--remote --yes`, decline local Docker startup and enter
-the hosted brain URL and credentials locally when prompted. Start a new agent session.
-A reinstall keeps the device ID and update setting. This command installs a thin
-runtime and prunes full-brain modules. Never use it on the brain server.
-For clients installed before 0.9 that lack hook registration, check that the agent
-has the EE hooks configured. An existing installation refreshes previously registered agents. To repair a
-missing registration, add an explicit subset such as `--agents codex,claude`.
+On an existing remote client, use the same commands with `--remote --yes` added
+to `init` to reuse the configured server. Reinstallation preserves the device ID.
+An explicit list installs missing registrations. Without a list, an upgrade
+preserves opt-outs and a fresh install detects native AGY via the executable,
+`~/.gemini/antigravity-cli` or existing native hooks.
+
+Check `agents` for `registered`, then open a new session in each CLI and review
+any hook trust prompts. Registration checks files and settings only. Confirm actual
+delivery in a session on a repo with known experience. If a hook is disabled, malformed
+or conflicts with an existing group, inspect the settings before enabling it manually.
+
+Native AGY uses a named group in `~/.gemini/config/hooks.json`. New registrations
+request a short project brief at SessionStart when a Git project can be identified.
+The request includes the project slug, session ID, runtime and limit. Existing native
+groups keep their behavior. If `~/.experience` is a symlink, run the installer from
+the owning profile. PreInvocation and PostToolUse decision checks still
+require local project review and opt-in.
 
 Automatic background checks are opt-in. The first eligible remote hook or recall
 after 24 hours starts a detached check against the public npm registry. Idle

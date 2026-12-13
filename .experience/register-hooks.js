@@ -16,7 +16,7 @@
  *   EXP_INTERCEPTOR_SESSION absolute path to interceptor-session.js (SessionStart)
  *   EXP_INTERCEPTOR_BATCH   absolute path to posttool-batch-hook.js (PostToolBatch,
  *                           Claude Code only)
- *   EXP_SELECTED_AGENTS     csv subset: claude,gemini,codex,opencode,antigravity,muonroi-cli
+ *   EXP_SELECTED_AGENTS     csv subset: claude,gemini,codex,opencode,antigravity,agy,muonroi-cli
  *                           empty → all agents
  *   EXP_REGISTER_MODE       'full' (default) — patch any agent in selected list
  *                           'existing-only' — only patch agents whose settings
@@ -196,16 +196,8 @@ const AGENTS = [
       if (!cfg.hooks.Stop.some(h => (h.hooks||[]).some(e => e.command?.includes('stop-extractor')))) {
         cfg.hooks.Stop.push({ hooks:[{ type:'command', command:`node "${stop}"`, timeout:90 }] });
       }
-      // Enable hooks feature in config.toml
-      const tomlPath = path.join(home, '.codex', 'config.toml');
-      try {
-        let toml = '';
-        try { toml = fs.readFileSync(tomlPath, 'utf8'); } catch { /* no config.toml yet — start empty */ }
-        if (!toml.includes('codex_hooks')) {
-          toml += (toml && !toml.endsWith('\n') ? '\n' : '') + '[features]\ncodex_hooks = true\n';
-          fs.writeFileSync(tomlPath, toml);
-        }
-      } catch (err) { console.log('  Codex: could not enable codex_hooks in ' + tomlPath + ': ' + err.message); }
+      try { agentHooks.codexConfig(home, true); }
+      catch (err) { console.log('  Codex: could not enable codex_hooks: ' + err.message); }
     }
   },
   {
@@ -301,7 +293,21 @@ const AGENTS = [
   }
 ];
 
+const agentHooks = require('./src/agent-hooks');
+let native = selected.includes('agy');
+try {
+  native ||= agentHooks.detectNative(home);
+  if (native && mode !== 'existing-only' &&
+      (!selected.length || selected.includes('agy') || selected.includes('antigravity'))) {
+    agentHooks.registerNative(home, path.dirname(interceptor));
+  }
+} catch (err) {
+  native = true; // Never fall back to rewriting an unreadable native file as IDE settings.
+  console.log('  AGY: ' + err.message + ' — left unchanged');
+}
+
 for (const agent of AGENTS) {
+  if (agent.key === 'antigravity-ide' && native) continue;
   if (selected.length > 0 && !selected.includes(agent.key)) {
     continue;
   }
