@@ -68,7 +68,7 @@ test('buildMemoryArgs maps to import-memory.js tokens (no --max/--max-age)', () 
   assert.ok(!a.includes('--max-age'), 'import-memory takes no --max-age');
 });
 
-test('resolveToolPath prefers installed copy over packaged', () => {
+test('resolveToolPath keeps remote sync in the packaged runtime and preserves a local brain', () => {
   const installDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ee-sync-rt-'));
   const pkgRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ee-sync-pkg-'));
   fs.mkdirSync(path.join(installDir, 'tools'), { recursive: true });
@@ -81,8 +81,13 @@ test('resolveToolPath prefers installed copy over packaged', () => {
     path.join(pkgRoot, '.experience', 'tools', 'bulk-extract.js')
   );
 
-  // Installed exists too → installed wins.
+  // A stale thin-client script does not imply a complete runtime.
   fs.writeFileSync(path.join(installDir, 'tools', 'bulk-extract.js'), '//y');
+  assert.equal(sync.resolveToolPath('bulk-extract.js', installDir, pkgRoot),
+    path.join(pkgRoot, '.experience', 'tools', 'bulk-extract.js'));
+  fs.writeFileSync(path.join(installDir, 'experience-core.js'), '//full');
+  assert.equal(sync.resolveToolPath('bulk-extract.js', installDir, pkgRoot, true),
+    path.join(pkgRoot, '.experience', 'tools', 'bulk-extract.js'));
   assert.equal(
     sync.resolveToolPath('bulk-extract.js', installDir, pkgRoot),
     path.join(installDir, 'tools', 'bulk-extract.js')

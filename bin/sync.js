@@ -18,9 +18,8 @@
  * full local install they fall back to direct-Qdrant. Sync is incremental —
  * per-tool markers track what was already processed.
  *
- * Tool resolution: prefer the installed copy in ~/.experience/tools (its
- * verified dep closure sits beside it), else the packaged copy in the npm
- * package. Either way transport is driven by ~/.experience/config.json.
+ * Remote sync runs the tools shipped with this CLI. Older home profiles may
+ * contain scripts but lack their sibling modules. Keep user state in the home.
  */
 
 const fs = require('fs');
@@ -101,17 +100,15 @@ function packageRoot() {
   return path.resolve(__dirname, '..');
 }
 
-/**
- * Resolve a sync tool path. Prefer the installed thin-client copy (its dep
- * closure lives beside it); fall back to the packaged copy. Returns '' if
- * neither exists.
- */
-function resolveToolPath(name, installDir, pkgRoot = packageRoot()) {
+// Full local brains may supply their own runtime. Never combine a stale
+// thin-client tool with dependencies from another release.
+function resolveToolPath(name, installDir, pkgRoot = packageRoot(), remote = false) {
   const installed = path.join(installDir, 'tools', name);
-  if (fs.existsSync(installed)) return installed;
   const packaged = path.join(pkgRoot, '.experience', 'tools', name);
-  if (fs.existsSync(packaged)) return packaged;
-  return '';
+  if (!remote && fs.existsSync(path.join(installDir, 'experience-core.js')) && fs.existsSync(installed)) {
+    return installed;
+  }
+  return fs.existsSync(packaged) ? packaged : '';
 }
 
 function buildBulkArgs(opts) {
@@ -177,28 +174,36 @@ async function run(argv, io) {
 
   log('');
   log('Experience Engine — sync');
-  let cfg = null;
-  try { cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch { /* tolerate */ }
+  let cfg;
+  try {
+    cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error();
+  } catch {
+    io.stderr.write('Invalid ~/.experience/config.json. Check the configuration before syncing.\n');
+    return 1;
+  }
   const serverBase = cfg && typeof cfg.serverBaseUrl === 'string' ? cfg.serverBaseUrl : '';
   log(`  Transport: ${serverBase ? `server(${serverBase})` : 'direct-qdrant (local install)'}`);
 
-  if (opts.upgrade) {
+  if (opts.upgrade && !opts.dryRun) {
     if (!runUpgrade(installDir, log, io)) return 1;
   }
 
+  // Match the profile used to read config.json, even if HOME and USERPROFILE differ.
+  const childOptions = { stdio: /** @type {const} */ ('inherit'), env: { ...process.env, HOME: home } };
   let failures = 0;
 
   // Step 1: session extraction
   if (!opts.memoryOnly) {
-    const tool = resolveToolPath('bulk-extract.js', installDir);
+    const tool = resolveToolPath('bulk-extract.js', installDir, packageRoot(), !!serverBase);
     if (!tool) {
-      io.stderr.write('  ! bulk-extract.js not found (install or package). Re-run init.\n');
+      io.stderr.write('  ! bulk-extract.js missing. Reinstall the npm package.\n');
       failures += 1;
     } else {
       log(`\n  Syncing agent sessions → brain (max ${opts.max}) …`);
-      const r = spawnSync(process.execPath, [tool, ...buildBulkArgs(opts)], { stdio: 'inherit' });
+      const r = spawnSync(process.execPath, [tool, ...buildBulkArgs(opts)], childOptions);
       if (r.status !== 0) {
-        io.stderr.write('  ! session sync had errors (non-fatal).\n');
+        io.stderr.write('  ! session sync failed.\n');
         failures += 1;
       }
     }
@@ -206,21 +211,25 @@ async function run(argv, io) {
 
   // Step 2: curated memory import
   if (!opts.sessionsOnly) {
-    const tool = resolveToolPath('import-memory.js', installDir);
+    const tool = resolveToolPath('import-memory.js', installDir, packageRoot(), !!serverBase);
     if (!tool) {
-      io.stderr.write('  ! import-memory.js not found (install or package). Re-run init.\n');
+      io.stderr.write('  ! import-memory.js missing. Reinstall the npm package.\n');
       failures += 1;
     } else {
       log('\n  Syncing curated agent memory → brain …');
-      const r = spawnSync(process.execPath, [tool, ...buildMemoryArgs(opts)], { stdio: 'inherit' });
+      const r = spawnSync(process.execPath, [tool, ...buildMemoryArgs(opts)], childOptions);
       if (r.status !== 0) {
-        io.stderr.write('  ! curated memory import had errors (non-fatal).\n');
+        io.stderr.write('  ! curated memory import failed.\n');
         failures += 1;
       }
     }
   }
 
-  // Step 3: staleness marker (skip on dry-run — nothing was written)
+  if (failures) {
+    io.stderr.write(`Sync incomplete: ${failures} step(s) failed. Last successful sync unchanged.\n`);
+    return 1;
+  }
+  // Only successful, non-preview runs can advance the health marker.
   if (!opts.dryRun) {
     try {
       fs.writeFileSync(
@@ -235,7 +244,7 @@ async function run(argv, io) {
   log('');
   log(opts.dryRun
     ? 'Dry-run complete — nothing written. Re-run without --dry-run to apply.'
-    : `Sync complete${failures ? ` (with ${failures} non-fatal warning(s))` : ''}.`);
+    : 'Sync complete.');
   return 0;
 }
 

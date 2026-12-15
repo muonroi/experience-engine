@@ -29,8 +29,8 @@ Commands:
                       installs the thin client, and wires agent hooks. Start here.
   sync                Feed the brain from this machine's agent history (no bash):
                       extract sessions + import curated memory. Run periodically.
-  setup               Run the setup router (thin client / Docker / init; bash)
-  setup-thin-client   Convert the current machine into a thin client (bash)
+  setup               Use native init on Windows or the Bash setup wizard on Unix
+  setup-thin-client   Install a remote thin client (native on Windows)
   sync-install        Sync packaged runtime files into ~/.experience
   server              Start the Experience Engine API server
   health              Run the installed ~/.experience health check
@@ -44,8 +44,18 @@ Commands:
 `);
 }
 
-function resolveCommand(command, args = []) {
+function resolveCommand(command, args = [], platform = process.platform) {
   const root = packageRoot();
+  // A Windows npm shim passes native paths. A WSL bash on PATH targets a
+  // different home and cannot safely run the installer for this profile.
+  if (platform === 'win32' && (command === 'setup' || command === 'setup-thin-client')) {
+    const thin = command === 'setup-thin-client' || args[0] === '--thin-client';
+    const forwarded = command === 'setup' && ['--init', '--thin-client'].includes(args[0])
+      ? args.slice(1) : args;
+    return { cmd: process.execPath, args: [
+      path.join(root, 'bin', 'init.js'), ...(thin ? ['--remote'] : []), ...forwarded,
+    ] };
+  }
   switch (command) {
     case 'clients':
     case 'client':

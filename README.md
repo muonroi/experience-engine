@@ -42,6 +42,12 @@ npx @muonroi/experience-engine init --server https://your-brain.example.com --to
 
 Add `--yes` for a non-interactive install. Windows is supported natively — no Git Bash required.
 
+On Windows, `experience-engine setup` uses the native Node installer starting
+with 0.10.1. With a remote server already configured, use
+`experience-engine init --yes` to restore missing runtime files. Version
+0.10.0 also supports this repair command in PowerShell. Avoid `--clean`
+when repairing an existing client.
+
 ### Keep the brain fed — `sync`
 
 `init` wires your agent so it learns *going forward*. To backfill the brain from this
@@ -66,6 +72,14 @@ npx @muonroi/experience-engine sync --upgrade        # refresh the runtime first
 This is the cross-platform equivalent of `bash upgrade.sh --sync-only` and honors your
 thin-client `config.json` (it POSTs to the configured remote brain). Run it on a schedule
 (cron / Task Scheduler) to keep the brain current.
+
+Starting with 0.10.1, remote sync uses the tools bundled with the CLI even
+if an older profile is incomplete. Progress markers remain in
+`~/.experience`. A dry run skips runtime upgrades and marker updates.
+If a sync step fails, the CLI exits nonzero, keeps the previous success
+timestamp and retries failed items on the next sync. Accepted background
+extraction means the server acknowledged the request. The eventual number
+of experiences stored is reported separately by the server.
 
 ### Managed thin clients (0.10.0)
 

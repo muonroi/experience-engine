@@ -98,7 +98,7 @@ function parseMaxAge(str) {
 }
 
 // Marker for tracking which sessions have been bulk-extracted
-const MARKER_PATH = path.join(expDir, '.bulk-extract-marker.json');
+const MARKER_PATH = path.join(homeDir, '.experience', '.bulk-extract-marker.json');
 
 function readBulkMarker() {
   try { return JSON.parse(fs.readFileSync(MARKER_PATH, 'utf8')); } catch { return { files: {} }; }
@@ -309,7 +309,10 @@ async function extractAndStore(transcript, projectPath, meta, dryRun) {
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
           const result = await remote.postJson('/api/extract', body, { homeDir, config, timeoutMs: 90000 });
-          return result?.stored || 0;
+          if (result?.accepted === false || result?.success === false) throw new Error('Extraction rejected');
+          if (result?.accepted === true && result?.async === true) return null;
+          if (!Number.isSafeInteger(result?.stored) || result.stored < 0) throw new Error('Invalid extraction acknowledgement');
+          return result.stored;
         } catch (err) {
           const isTimeout = /timeout|aborted/i.test(err.message);
           if (isTimeout && attempt < MAX_RETRIES) {
@@ -317,7 +320,7 @@ async function extractAndStore(transcript, projectPath, meta, dryRun) {
             continue;
           }
           if (meta?.verbose) console.error(`    remote error:`, err.message);
-          return 0;
+          throw err;
         }
       }
     }
@@ -328,7 +331,7 @@ async function extractAndStore(transcript, projectPath, meta, dryRun) {
     return await extractFromSession(transcript, projectPath, meta);
   } catch (err) {
     if (meta?.verbose) console.error(`    local error:`, err.message);
-    return 0;
+    throw err;
   }
 }
 
@@ -419,7 +422,8 @@ async function main() {
 
   // Filter by runtime
   if (args.runtime) {
-    sessions = sessions.filter(s => s.runtime === args.runtime);
+    const runtimes = new Set(args.runtime.split(',').map(s => s.trim()));
+    sessions = sessions.filter(s => runtimes.has(s.runtime));
   }
   if (args.excludeRuntime) {
     const excluded = args.excludeRuntime.split(',');
@@ -447,11 +451,13 @@ async function main() {
   console.log(`  Found ${sessions.length} sessions: ${Object.entries(byRuntime).map(([k, v]) => `${k}=${v}`).join(', ')}`);
 
   const marker = args.resetMarker ? { files: {} } : readBulkMarker();
-  const toProcess = sessions.filter(s => !marker.files[s.file]).slice(0, args.max);
-  console.log(`  To process: ${toProcess.length} (${sessions.length - toProcess.length} already done)\n`);
+  const pending = sessions.filter(s => !marker.files[s.file] || marker.files[s.file].error);
+  const toProcess = pending.slice(0, args.max);
+  console.log(`  To process: ${toProcess.length} (${sessions.length - pending.length} already done)\n`);
 
   let totalExperiences = 0;
   let totalStored = 0;
+  let acceptedAsync = 0;
   let totalSessions = 0;
   let errors = 0;
   let scopeStats = { withLang: 0, withFw: 0, withSlug: 0, fromFs: 0, fromTranscript: 0 };
@@ -522,9 +528,13 @@ async function main() {
           verbose: args.verbose,
           _preDetectedExperiences: experiences,
         }, args.dryRun);
-        totalStored += stored;
-        storedByRuntime[session.runtime] = (storedByRuntime[session.runtime] || 0) + stored;
-        if (stored > 0) console.log(`  → stored ${stored}`);
+        if (stored === null) {
+          acceptedAsync++;
+        } else {
+          totalStored += stored;
+          storedByRuntime[session.runtime] = (storedByRuntime[session.runtime] || 0) + stored;
+          if (stored > 0) console.log(`  → stored ${stored}`);
+        }
       } else {
         console.log(`${label} ${shortLabel(session)} (${sizeKB}KB) → 0 exp`);
       }
@@ -532,23 +542,24 @@ async function main() {
       totalSessions++;
       marker.files[session.file] = { ts: Date.now(), runtime: session.runtime, experiences: experiences.length };
 
-      if (i % 5 === 4) writeBulkMarker(marker);
+      if (!args.dryRun && i % 5 === 4) writeBulkMarker(marker);
 
     } catch (err) {
       console.error(`${label} ERROR: ${err.message}`);
-      marker.files[session.file] = { ts: Date.now(), error: err.message };
+      marker.files[session.file] = { ts: Date.now(), error: 'extract_failed' };
       errors++;
     }
   }
 
-  writeBulkMarker(marker);
+  if (!args.dryRun) writeBulkMarker(marker);
+  if (errors) process.exitCode = 1;
 
-  const sessionsWithExp = scopeStats.withLang + (totalExperiences > 0 ? 0 : 0); // just for clarity
   const elapsed = ((Date.now() - startMs) / 1000).toFixed(1);
   console.log(`\n${'═'.repeat(55)}`);
   console.log(`  bulk-extract complete in ${elapsed}s`);
   console.log(`  Sessions: ${totalSessions} processed, ${errors} errors`);
-  console.log(`  Experiences: ${totalExperiences} detected, ${totalStored} stored`);
+  console.log(`  Experiences: ${totalExperiences} detected, ${totalStored} confirmed stored`);
+  if (acceptedAsync) console.log(`  Sessions accepted for background extraction: ${acceptedAsync} (storage pending)`);
   console.log(`  Scope quality: lang=${scopeStats.withLang} fw=${scopeStats.withFw} slug=${scopeStats.withSlug}`);
   console.log(`  Detection source: filesystem=${scopeStats.fromFs} transcript=${scopeStats.fromTranscript}`);
   console.log(`  By runtime: ${Object.entries(storedByRuntime).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}`);

@@ -161,6 +161,7 @@ async function main() {
 
   writeMarker(marker);
   summarize(stats, false);
+  if (stats.failed) process.exitCode = 1;
 }
 
 function summarize(stats, dryRun) {

@@ -8,7 +8,7 @@ const path = require('node:path');
 const { resolveCommand, main } = require('../bin/cli');
 
 test('resolveCommand maps setup to packaged setup script', () => {
-  const spec = resolveCommand('setup', ['--help']);
+  const spec = resolveCommand('setup', ['--help'], 'linux');
   assert.equal(spec.cmd, 'bash');
   assert.equal(spec.args[1], '--help');
   assert.equal(spec.args[0], path.resolve(__dirname, '..', '.experience', 'setup.sh'));
@@ -30,7 +30,7 @@ test('resolveCommand maps sync to the Node sync runner (no bash)', () => {
 });
 
 test('resolveCommand maps thin client, sync-install, and server commands', () => {
-  const thin = resolveCommand('setup-thin-client', ['--server', 'http://example']);
+  const thin = resolveCommand('setup-thin-client', ['--server', 'http://example'], 'darwin');
   assert.equal(thin.cmd, 'bash');
   assert.equal(thin.args[0], path.resolve(__dirname, '..', '.experience', 'setup-thin-client.sh'));
 
@@ -65,4 +65,18 @@ test('main rejects unknown commands', () => {
   });
   assert.equal(code, 1);
   assert.match(stderr, /Unknown command: unknown/);
+});
+
+test('Windows setup aliases dispatch directly to Node and preserve argument boundaries', () => {
+  const init = path.resolve(__dirname, '..', 'bin', 'init.js');
+  const args = ['--server', 'https://example.invalid', '--org-patterns', 'two words,repo-*', '--yes'];
+  for (const [cmd, flags, extra] of [
+    ['setup', [], []], ['setup', ['--init'], []],
+    ['setup', ['--thin-client'], ['--remote']], ['setup-thin-client', [], ['--remote']],
+  ]) {
+    const spec = resolveCommand(cmd, [...flags, ...args], 'win32');
+    assert.equal(spec.cmd, process.execPath);
+    assert.deepEqual(spec.args, [init, ...extra, ...args]);
+  }
+  assert.deepEqual(resolveCommand('setup', [], 'win32').args, [init]);
 });

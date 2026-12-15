@@ -38,6 +38,23 @@ jobs:
       - name: Lint check
         run: npm run lint
 
+  windows-npm:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Verify native setup and sync from the npm tarball
+        shell: pwsh
+        run: |
+          $archive = npm pack --ignore-scripts --silent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/npm-sync-package.test.js $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test tests/npm-cli.test.js tests/sync.test.js
+
   python-sdk:
     runs-on: ubuntu-latest
     needs: test
