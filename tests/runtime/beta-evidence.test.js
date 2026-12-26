@@ -52,7 +52,8 @@ test('per-source weights: manual 1.0, judge 0.7, implicit touch 0.2, implicit no
   assert.deepEqual([ev(touch).pos, ev(touch).neg], [0.2, 0]);
 
   const noise = hittrack.applyNoiseDispositionData('unused', 'implicit-posttool', 'wrong_task', { countIrrelevant: true, sessionId: 'a' })(entry());
-  assert.deepEqual([ev(noise).pos, ev(noise).neg], [0, 0.3]);
+  assert.equal(ev(noise), undefined, 'task mismatch must not penalize global confidence');
+  assert.equal(noise.scopeNoiseCounts.wrong_task, 1);
 
   const stale = hittrack.applyNoiseDispositionData('unused', 'prompt-stale', null, { sessionId: 'a' })(entry());
   assert.deepEqual([ev(stale).pos, ev(stale).neg], [0, 0.3]);

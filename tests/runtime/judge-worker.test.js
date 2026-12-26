@@ -16,22 +16,26 @@ describe('judge-worker deterministic fallback', () => {
     assert.strictEqual(verdict, 'IRRELEVANT');
   });
 
-  it('marks UNCLEAR + error as IGNORED only when deterministic assessment is relevant', () => {
+  it('keeps UNCLEAR neutral when a related command fails', () => {
     const verdict = resolveUnclearFallback('UNCLEAR', 'error', {
       touched: true,
       reason: 'project_match',
     });
 
-    assert.strictEqual(verdict, 'IGNORED');
+    assert.strictEqual(verdict, 'UNCLEAR');
   });
 
-  it('marks UNCLEAR + success as FOLLOWED when deterministic assessment is touched', () => {
+  it('keeps UNCLEAR neutral on success and language overlap', () => {
     const verdict = applyDeterministicAssessment('UNCLEAR', 'success', {
       touched: true,
       reason: 'language_match',
     });
 
-    assert.strictEqual(verdict, 'FOLLOWED');
+    assert.strictEqual(verdict, 'UNCLEAR');
+    for (const reason of ['path_match', 'domain_command_match', 'project_match']) {
+      assert.equal(resolveUnclearFallback('UNCLEAR', 'success', {touched: true, reason}), 'UNCLEAR');
+      assert.equal(resolveUnclearFallback('FOLLOWED', 'success', {touched: true, reason}), 'FOLLOWED');
+    }
   });
 
   it('leaves UNCLEAR neutral when deterministic assessment is unavailable', () => {

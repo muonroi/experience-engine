@@ -91,3 +91,74 @@ test('uncertain local actions neither surface nor train a negative across repeat
     assert.equal(result.pending[0].count,0);
   }
 });
+
+test('a pinned terminal Python script preserves intent without promoting other steps or counting a hit', t => {
+  setup(t);
+  const here = {cwd:root,project_slug:slug};
+  const cmd = "date -u; cat /tmp/status; echo 'redacted'; cd "+root+"; python3 tools/check_build.py item ref | cut -c1-60";
+  const input = {command:cmd};
+  const surface = {projectSlug:slug,scope:{project_slug:slug,lang:'Python'}};
+  const assess = (command, ctx=here, s=surface) => intercept.assessHintUsage(s,'Bash',{command},ctx);
+  const view = assess(cmd);
+  assert.equal(view.eligible,true);
+  assert.equal(view.touched,false);
+  const script = require('../../.experience/src/pinned-script');
+  const query = script.queryFor('Bash',input,here);
+  assert.match(query,/Python.*check build/);
+  const nested = "date -u; CHECK=yes bash $TOOLS/check.sh 'inspect' 2>&1 | tail -2; cd "+root+"; python3 .tools/check_build.py task ref | cut -c1-40";
+  assert.equal(assess(nested).eligible,true);
+  assert.equal(script.queryFor('Bash',{command:nested},here),query);
+  assert.equal(script.queryFor('Bash',{command:nested.replace('check.sh','../other.sh')},here),null);
+  assert.doesNotMatch(query,/status|item|ref|redacted|home/);
+  assert.equal(script.queryFor('UserPrompt',input,here),null);
+  assert.equal(script.queryFor('Bash',input,meta),null);
+  assert.equal(script.queryFor('Bash',input,{...here,project_slug:'foreign'}),null);
+  for(const lang of ['Go','all',null]) assert.ok(!assess(cmd,here,{...surface,scope:{...surface.scope,lang}}).eligible);
+  const bad = row({scope:surface.scope,_projectSlug:'elsewhere'});
+  assert.equal(intercept.filterByActionRelevance([bad],'experience-behavioral','Bash',input,here).kept.length,0);
+  for(const bad of [
+    'ssh host '+cmd, 'sh -c "'+cmd+'"', 'echo "'+cmd, 'echo # '+cmd, 'cat <<EOF\n'+cmd,
+    'cd /tmp; '+cmd, 'eval x; '+cmd, 'if true; then '+cmd,'git -C /other status; '+cmd,
+    'echo "$(pwd)"; '+cmd, 'echo \\' +'\n'+cmd, 'echo ok && '+cmd,
+    cmd.replace(root,root+'-other'),cmd.replace('tools/','../'),cmd.replace('tools/','/tmp/'),
+    cmd.replace('item','$TARGET'),cmd.replace('item','--cwd'),cmd.replace('item','/foreign'),
+    cmd.replace('item','..'),cmd.replace('python3','python3 -c'),cmd+'; cd /other',
+    cmd+' | sh',cmd+' > /tmp/log',cmd.replace('cd ','false || cd '),cmd.replace('cd ','echo cd '),
+  ]) assert.equal(script.queryFor('Bash',{command:bad},here),null,bad);
+});
+
+test('the actual intercept scopes a terminal script by its file and preserves hard gates',async t=>{
+  setup(t);
+  const core=require('../../.experience/experience-core');
+  const meta={cwd:root,project_slug:slug,sourceKind:'codex-hook',sourceRuntime:'claude-code',sourceSession:'fixture'};
+  const command="date -u; CHECK=yes bash $TOOLS/check.sh 'inspect' 2>&1 | tail -2; cd "+root+"; python3 .tools/check_build.py task ref | cut -c1-40";
+  const source={solution:'Inspect the build report before retrying.',trigger:'check python build',domain:'Python',confidence:0.99,irrelevantCount:0};
+  let extra={},score=.98,filter,done;
+  const mock=(name,key,fn)=>t.mock.method(require('../../.experience/src/'+name),key,fn);
+  mock('activity','activityLog',r=>{if(r.stage==='search_done')done=r;});
+  mock('embedding','getEmbedding',async()=>[1,2,3]);
+  mock('experiment','resolveInterceptExperiment',()=>null);
+  mock('session','unseenLines',lines=>lines);
+  mock('graph','getEdgesForId',()=>[]);
+  mock('hittrack','recordSurface',async()=>{});
+  mock('qdrant','searchCollection',async(name,v,k,signal,scopeFilter)=>{
+    if(name!=='experience-behavioral')return [];
+    filter=scopeFilter;
+    return [{...row({...source,...extra}),id:'aa112233-4455',score,_collection:name}];
+  });
+  const run=()=>core.interceptWithMeta('Bash',{command},undefined,meta,{fast:true,skipRoute:true});
+  const result=await run();
+  assert.match(JSON.stringify(filter),/python/);
+  assert.match(result.suggestions,/Inspect the build report/);
+  assert.equal(done.preTool.formatted,1);
+  assert.ok(done.timingMs.search>=0);
+  assert.equal(meta.lang,undefined);
+  for(const flags of [{scope:{project_slug:legacy}}, {scope:{project_slug:legacy,lang:'Go'}},
+    {scope:{project_slug:legacy,lang:'Python',lang_exclude:['python']}},
+    {irrelevantCount:3},{ignoreCount:21,hitCount:0},{superseded:true}]){
+    extra=flags;
+    assert.equal((await run()).suggestions,null);
+  }
+  extra={}; score=.1;
+  assert.equal((await run()).suggestions,null);
+});

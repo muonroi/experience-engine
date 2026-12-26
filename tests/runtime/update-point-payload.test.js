@@ -140,11 +140,13 @@ describe('recordFeedback delegates to updatePointPayload', () => {
     writeTestStore(coll, [makeTestEntry(id, { hitCount: 2, validatedCount: 2, surfaceCount: 1, ignoreCount: 0, confirmedAt: [] })]);
 
     await recordSurface(coll, id);
+    await recordSurface(coll, id, true);
 
     const entries = readTestStore(coll);
     const entry = entries.find(e => e.id === id);
     const data = JSON.parse(entry.payload.json);
-    assert.strictEqual(data.surfaceCount, 2, 'surfaceCount should increment');
+    assert.strictEqual(data.surfaceCount, 3, 'surfaceCount tracks both displays');
+    assert.strictEqual(data.activeRecallCount, 1);
     assert.strictEqual(data.hitCount, 2, 'hitCount should stay tied to validated usage only');
     assert.strictEqual(data.validatedCount, 2, 'validatedCount should not change on surfacing');
   });
@@ -257,7 +259,7 @@ describe('recordFeedback delegates to updatePointPayload', () => {
     const wrongRepoData = JSON.parse(entries.find(e => e.id === wrongRepoId).payload.json);
     const wrongTaskData = JSON.parse(entries.find(e => e.id === wrongTaskId).payload.json);
     assert.strictEqual(wrongRepoData.scopeNoiseCounts.wrong_repo, 1, 'wrong_repo count should increment');
-    assert.strictEqual(wrongTaskData.noiseReasonCounts.wrong_task, 1, 'wrong_task count should increment');
+    assert.strictEqual(wrongTaskData.scopeNoiseCounts.wrong_task, 1, 'task mismatch should remain scoped');
     assert.strictEqual(wrongRepoData.noiseSourceCounts['prompt-stale'], 1, 'prompt-stale source should increment');
     assert.strictEqual(wrongTaskData.noiseSourceCounts['prompt-stale'], 1, 'prompt-stale source should increment');
   });
@@ -274,4 +276,22 @@ it('missing scope and own-project votes never exclude the owner or create global
   applyNoiseDispositionData('irrelevant', 'manual', 'stale_rule')(data);
   assert.equal(data.irrelevantCount, 2);
   assert.equal(data.noiseReasonCounts.stale_rule, 1);
+});
+
+it('the judge keeps a wrong-task mute within the originating project and session', async () => {
+  const {recordJudgeFeedback} = require('../../.experience/src/hittrack');
+  const {shouldSuppressForNoise} = require('../../.experience/src/noise');
+  const coll = TEST_COLL_PREFIX + '-context';
+  const id = 'context-scope';
+  writeTestStore(coll, [makeTestEntry(id, {hitCount: 1, validatedCount: 1})]);
+  await recordJudgeFeedback(coll, id, 'IRRELEVANT', 'wrong_task', {
+    sessionId:'session-one', callerContext:{project_slug:'repo', lang:'TypeScript'},
+  });
+  const data = JSON.parse(readTestStore(coll)[0].payload.json);
+  const muted=(sessionId,queryProjectSlug)=>shouldSuppressForNoise(data,{sessionId,queryProjectSlug}).suppress;
+  assert.equal(muted('session-one','repo'),true);
+  assert.equal(muted('session-two','repo'),false);
+  assert.equal(muted('session-one','other'),false);
+  assert.equal(data.irrelevantCount ?? 0,0);
+  assert.equal(data.hitCount,1);
 });

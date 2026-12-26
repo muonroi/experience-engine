@@ -127,11 +127,14 @@ function isOrganicSupportCandidate(qa, existing, semanticScore = 0) {
   return conditionOverlapCount(qa, existing) >= 2 && overlap >= 0.20;
 }
 
-async function findOrganicSupportCandidate(qa, vector) {
+async function findOrganicSupportCandidate(qa, vector, projectSlug) {
   const points = await searchCollection(SELFQA_COLLECTION, vector, ORGANIC_SUPPORT_MAX_CANDIDATES);
   let best = null;
   for (const point of points) {
     const data = parsePayload(point);
+    const tags = [data?.scope?.project_slug, data?.scope?.projectSlug, data?._projectSlug,
+      point.payload?.scope_project_slug].filter(x => x != null);
+    if (projectSlug ? !tags.length || tags.some(x => x !== projectSlug) : tags.length) continue;
     if (!isOrganicSupportCandidate(qa, data, point.score || 0)) continue;
     if (!best || (point.score || 0) > (best.score || 0)) best = { point, data, score: point.score || 0 };
   }
@@ -197,7 +200,8 @@ async function storeExperience(qa, domain, projectSlug) {
   if (!vector) return { stored: false, merged: false };
 
   const id = crypto.randomUUID();
-  const supportCandidate = await findOrganicSupportCandidate(qa, vector);
+  const owner = projectSlug || qa.scope?.project_slug || qa.scope?.projectSlug || null;
+  const supportCandidate = await findOrganicSupportCandidate(qa, vector, owner);
   if (supportCandidate?.point?.id && supportCandidate.data) {
     applyOrganicSupportUpdate(supportCandidate.data, qa, id);
     await upsertEntry(SELFQA_COLLECTION, supportCandidate.point.id, supportCandidate.point.vector || vector, supportCandidate.data);
@@ -212,23 +216,8 @@ async function storeExperience(qa, domain, projectSlug) {
     return { stored: false, merged: true, id: supportCandidate.point.id };
   }
 
-  const storeData = buildStorePayload(id, qa, domain, projectSlug);
-  const payload = {
-    json: JSON.stringify(storeData),
-    user: getExpUser(),
-    ...buildScopeFlatFields(storeData),
-  };
-
-  if (!(await checkQdrant())) {
-    fileStoreUpsert(SELFQA_COLLECTION, id, vector, payload);
-  } else {
-    await fetch(`${getQdrantBase()}/collections/${SELFQA_COLLECTION}/points`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'api-key': getQdrantApiKey() },
-      body: JSON.stringify({ points: [{ id, vector, payload }] }),
-      signal: AbortSignal.timeout(5000),
-    });
-  }
+  const storeData = buildStorePayload(id, qa, domain, owner);
+  await upsertEntry(SELFQA_COLLECTION, id, vector, storeData);
 
   // Phase 107: Create relates-to and supersedes edges
   if (vector) {
@@ -1060,6 +1049,8 @@ async function upsertEntry(collection, id, vector, data) {
   // vector, write it alongside the unnamed dense vector ({"": dense, text_bm25:
   // sparse}). Falls back to dense-only when the collection is not yet migrated,
   // so writes never break before the migration runs.
+  // A scroll with named sparse vectors returns a map, not a dense array.
+  if (Array.isArray(vector?.[''])) vector = vector[''];
   let vectorField = vector;
   try {
     const sparse = buildSparseVector(payload.text_search);
@@ -1069,12 +1060,13 @@ async function upsertEntry(collection, id, vector, data) {
   } catch (err) {
     log('warn', 'sparse_upsert_skip', { collection, error: err?.message || String(err) });
   }
-  await fetch(`${getQdrantBase()}/collections/${collection}/points`, {
+  const response = await fetch(`${getQdrantBase()}/collections/${collection}/points?wait=true`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'api-key': getQdrantApiKey() },
     body: JSON.stringify({ points: [{ id, vector: vectorField, payload }] }),
     signal: AbortSignal.timeout(5000),
   });
+  if (!response.ok) throw new Error('Qdrant upsert rejected: HTTP ' + response.status);
 }
 
 // --- Share/Import principles ---

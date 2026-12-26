@@ -9,11 +9,11 @@
  *
  * Flow:
  *   1. Orphan cleanup — delete stale judge-*.json files older than 60s
- *   2. Read last-suggestions.json (written by PreToolUse interceptor.js)
+ *   2. Read scoped suggestion state (written by PreToolUse interceptor.js)
  *   3. Stale check (10s window)
  *   4. Write judge-{ts}.json queue file (~1ms)
  *   5. Spawn judge-worker.js detached + unref (~1ms)
- *   6. Delete last-suggestions.json
+ *   6. Delete scoped suggestion state
  *   7. Exit (total added latency ~3ms, no inline LLM call)
  *
  * Register in ~/.claude/settings.json:
@@ -46,7 +46,6 @@ const { swallow, safeUnlink, isMissing } = (() => {
 
 const EXP_DIR    = path.join(os.homedir(), '.experience');
 const TMP_DIR    = path.join(EXP_DIR, 'tmp');
-const STATE_FILE = path.join(TMP_DIR, 'last-suggestions.json');
 const DEBUG_LOG  = process.env.EXPERIENCE_HOOK_DEBUG_LOG
   || path.join(os.homedir(), '.codex', 'log', 'experience-hook-debug.jsonl');
 
@@ -239,7 +238,7 @@ process.stdin.on('end', async () => {
       fs.mkdirSync(TMP_DIR, { recursive: true });
       const cutoff = Date.now() - ORPHAN_TTL;
       for (const f of fs.readdirSync(TMP_DIR)) {
-        if (f.startsWith('judge-') && f.endsWith('.json')) {
+        if ((f.startsWith('judge-') && f.endsWith('.json')) || /^suggestion-[a-f0-9]{64}\.json(?:\.[a-f0-9-]+)?$/.test(f)) {
           const fp = path.join(TMP_DIR, f);
           try {
             const stat = fs.statSync(fp);
@@ -248,13 +247,6 @@ process.stdin.on('end', async () => {
         }
       }
     } catch { /* tmp dir may not exist yet */ }
-
-    // --- Step 2: Read last-suggestions.json if present ---
-    let state = null;
-    try {
-      const raw = fs.readFileSync(STATE_FILE, 'utf8');
-      state = JSON.parse(raw);
-    } catch (err) { if (!isMissing(err)) swallow('interceptor-post.readState', err); }
 
     // Parse PostToolUse input
     let data;
@@ -294,13 +286,20 @@ process.stdin.on('end', async () => {
         });
       }
     }
+    // Fail closed without an owner. A failure event must leave state untouched.
+    const owner = loadToolOutcome();
+    let state = null;
+    if (!isFailureEvent && owner?.suggestionName) {
+      const call = owner.suggestionName(sourceMeta, data.cwd, toolName, toolInput, data.tool_use_id || data.toolUseId);
+      const prompt = owner.suggestionName(sourceMeta, data.cwd);
+      state = owner.takeSuggestion(TMP_DIR, call) || owner.takeSuggestion(TMP_DIR, prompt);
+    }
     let surfacedIds = [];
     if (state?.ts) {
       const ageMs = Date.now() - new Date(state.ts).getTime();
       if (ageMs > STALE_MS) {
         debugLog({ stage: 'stale_state', ageMs });
         activityLog({ stage: 'stale_state', ageMs, tool: state.tool || null });
-        safeUnlink(STATE_FILE, 'interceptor-post.unlinkState');
         state = null;
       }
     }
@@ -331,7 +330,6 @@ process.stdin.on('end', async () => {
         if (!String(toolName || '').trim()) {
           debugLog({ stage: 'remote_posttool_skipped_no_tool', surfacedCount: surfacedIds.length });
           try { remote.maybeSpawnExtractDrain({ config }); } catch (err) { swallow('interceptor-post.spawnExtractDrain', err); }
-          if (state && !isFailureEvent) safeUnlink(STATE_FILE, 'interceptor-post.unlinkState');
           process.exitCode = 0; return;
         }
         const body = {
@@ -355,7 +353,6 @@ process.stdin.on('end', async () => {
           debugLog({ stage: 'remote_posttool_queued', tool: toolName, surfacedCount: surfacedIds.length, message: sendErr?.message || String(sendErr) });
         }
         try { remote.maybeSpawnExtractDrain({ config }); } catch (err) { swallow('interceptor-post.spawnExtractDrain', err); }
-        if (state && !isFailureEvent) safeUnlink(STATE_FILE, 'interceptor-post.unlinkState');
         process.exitCode = 0; return;
       }
     }
@@ -378,7 +375,7 @@ process.stdin.on('end', async () => {
     }
 
     // Failure event, local mode: the outcome records above are all it does.
-    // Leave reconcile, the judge and last-suggestions.json exactly as they were
+    // Leave reconcile, the judge and scoped suggestion state exactly as they were
     // before this event was wired.
     if (isFailureEvent) {
       debugLog({ stage: 'failure_event_recorded', tool: toolName });
@@ -414,12 +411,11 @@ process.stdin.on('end', async () => {
     if (surfacedIds.length === 0) {
       debugLog({ stage: 'no_surfaced_ids' });
       activityLog({ stage: 'no_surfaced_ids', tool: toolName || null, ...sourceMeta });
-      if (state) safeUnlink(STATE_FILE, 'interceptor-post.unlinkState');
       process.exitCode = 0; return;
     }
 
     // --- Step 4: Write judge queue file ---
-    const queueFile = path.join(TMP_DIR, `judge-${Date.now()}.json`);
+    const queueFile = path.join(TMP_DIR, `judge-${Date.now()}-${require('node:crypto').randomUUID()}.json`);
     try {
       fs.mkdirSync(TMP_DIR, { recursive: true });
       fs.writeFileSync(queueFile, JSON.stringify({
@@ -430,6 +426,7 @@ process.stdin.on('end', async () => {
         toolInput:   JSON.stringify(toolInput || {}).slice(0, 300),
         toolOutcome: classifyOutcome(toolName, toolInput, toolOutput),
         sourceSession: sourceMeta.sourceSession || null,
+        callerContext: { cwd: data.cwd || process.cwd(), project_slug: sourceMeta.project_slug, lang: sourceMeta.lang, framework: sourceMeta.framework },
       }));
 
       // --- Step 5: Spawn judge-worker detached + unref ---
@@ -457,8 +454,6 @@ process.stdin.on('end', async () => {
       activityLog({ stage: 'spawn_error', tool: toolName, message: spawnErr?.message || String(spawnErr), ...sourceMeta });
     }
 
-    // --- Step 6: Delete last-suggestions.json ---
-    safeUnlink(STATE_FILE, 'interceptor-post.unlinkState');
     debugLog({ stage: 'done', processed: surfacedIds.length });
     activityLog({
       stage: 'done',

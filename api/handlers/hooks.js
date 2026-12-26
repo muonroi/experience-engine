@@ -79,7 +79,13 @@ async function handleIntercept(req, res) {
   try {
     if (surfacedIds.length && meta.sourceSession) {
       const stashCore = loadExperienceCore();
-      if (typeof stashCore._stashSurfacedHints === "function") stashCore._stashSurfacedHints(surfacedIds, meta);
+      if (typeof stashCore._stashSurfacedHints === "function") {
+        const bound = body.toolName !== 'UserPrompt' && options.toolUseId;
+        stashCore._stashSurfacedHints(surfacedIds, bound ? {
+          ...meta, toolUseId: options.toolUseId,
+          inputHash: toolOutcome.inputHash(body.toolName, body.toolInput || {}),
+        } : meta);
+      }
     }
   } catch (stashErr) {
     slog("error", "intercept stash failed", { msg: stashErr?.message, session: meta.sourceSession });
@@ -208,7 +214,9 @@ async function handlePostTool(req, res) {
 
   let reconcile = { touched: [], pending: [], implicitUnused: [], expired: [] };
   if (!isFailureEvent && typeof reconcilePendingHints === 'function') {
-    reconcile = await reconcilePendingHints(surfacedIds, toolName, toolInput, meta);
+    reconcile = await reconcilePendingHints(surfacedIds, toolName, toolInput, {
+      ...meta, toolUseId: outcome.toolUseId, inputHash: outcome.inputHash,
+    });
   }
 
   const legacyOutcome = classifyPostToolOutcome(toolName, toolOutput);
@@ -248,7 +256,7 @@ async function handlePostTool(req, res) {
   if (surfacedIds.length > 0) {
     try {
       fs.mkdirSync(TMP_DIR, { recursive: true });
-      const queueFile = path.join(TMP_DIR, `judge-${Date.now()}.json`);
+      const queueFile = path.join(TMP_DIR, `judge-${Date.now()}-${require('node:crypto').randomUUID()}.json`);
       fs.writeFileSync(queueFile, JSON.stringify({
         ts: new Date().toISOString(),
         surfacedIds,
@@ -257,6 +265,7 @@ async function handlePostTool(req, res) {
         toolInput: JSON.stringify(toolInput || {}).slice(0, 300),
         toolOutcome: legacyOutcome,
         sourceSession: meta.sourceSession,
+        callerContext: { cwd: meta.cwd, project_slug: meta.project_slug, lang: meta.lang, framework: meta.framework },
       }));
       const worker = childProcess.spawn(process.execPath, [RUNTIME_JUDGE_WORKER_PATH, queueFile], {
         detached: true,
@@ -300,8 +309,25 @@ async function handleExtract(req, res) {
   const v = validateBody(body, { transcript: { type: 'string', required: true } });
   if (!v.ok) return error(res, v.error);
   const { extractFromSession, evolve } = loadExperienceCore();
-  const cli = ['cli-exit', 'cli-clear'].includes(body.meta?.source);
   const projectPath = typeof body.projectPath === 'string' ? body.projectPath : null;
+  // Older clients omit meta.source. Recognize a structured conversation only,
+  // not arbitrary quoted tool output. Never ingest known temporary test runs.
+  if (/(?:^|[/\\])(?:temp|tmp)[/\\]task-run-[\w-]+[/\\]repo(?:[/\\]|$)/i.test(projectPath || '')) {
+    slog('info', 'extract_test_skipped');
+    return json(res, { accepted: false, async: false, success: true, stored: 0, reason: 'test_workspace' });
+  }
+  // Standalone tool dumps and checkpoint summaries are not conversations.
+  // Never train on quoted commands or corrections embedded in them.
+  if (['tool-artifact', 'cli-compact-checkpoint'].includes(body.meta?.source)) {
+    const reason = body.meta.source;
+    loadExperienceCore()._activityLog?.({ op: 'extract-skip', reason, transcriptLen: body.transcript.length });
+    return json(res, { accepted: false, async: false, success: true, stored: 0, reason });
+  }
+  const tagged = ['cli-exit', 'cli-clear', 'cli-compact'].includes(body.meta?.source);
+  const cli = tagged || (!body.meta?.source && !body.sourceRuntime && projectPath &&
+    /^\[(?:User|Assistant response|Tool call|System|Previous summary)\]:/.test(body.transcript) &&
+    /(?:^|\r?\n\r?\n)\[Tool call\]: [\w.-]+\(/.test(body.transcript) &&
+    /\r?\n\r?\n\[Tool result(?: from [^\]\r\n]+)?\]:/.test(body.transcript));
   const derived = deriveCallerMeta(cli ? { ...body, cwd: body.cwd || projectPath } : body);
   if (cli && !derived.project_slug && projectPath) {
     derived.project_slug = require('../../.experience/src/utils').extractCanonicalProjectSlug(projectPath);
@@ -310,9 +336,9 @@ async function handleExtract(req, res) {
     ? require('../../.experience/src/context').normalizeCliTranscript(body.transcript)
     : body.transcript;
   const meta = {
-    sourceKind: body.sourceKind || (cli ? body.meta.source : 'manual-api'),
+    sourceKind: body.sourceKind || (cli ? body.meta?.source || 'cli-compact' : 'manual-api'),
     sourceRuntime: body.sourceRuntime || (cli ? 'muonroi-cli' : 'api'),
-    sourceSession: body.sourceSession || (cli && typeof body.meta.sessionId === 'string' ? body.meta.sessionId : null),
+    sourceSession: body.sourceSession || (cli && typeof body.meta?.sessionId === 'string' ? body.meta.sessionId : null),
     framework: body.framework || derived.framework || null,
     lang: body.lang || derived.lang || null,
     project_slug: body.project_slug || derived.project_slug || null,

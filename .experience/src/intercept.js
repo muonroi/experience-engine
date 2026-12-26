@@ -202,6 +202,38 @@ function assessHintUsage(surface, toolName, toolInput, runtimeMeta = {}) {
     surface = { ...surface, projectSlug: scopedProject };
   }
   const original = assessAction(surface, toolName, toolInput, runtimeMeta);
+  const scope = require('./project-scope');
+  const root = scope.worktreeRoot(runtimeMeta);
+  if (root && surface?.projectSlug === runtimeMeta.project_slug &&
+      (!scopedProject || scopedProject === surface.projectSlug)) {
+    const project = surface.projectSlug;
+    const target = scope.worktreePath(_utils.extractProjectPath(toolInput), root);
+    const abstain = { ...original, touched: false, abstain: true, reason: 'ambiguous_checkout' };
+    if (fileAction) {
+      if (!target || toolInput?.command || toolInput?.cmd ||
+          /(?:^|\/)\.{2}(?:\/|$)|(?:^|\/)\.claude\/worktrees\/|[~$\x00]/.test(
+            target.startsWith(root + '/') ? target.slice(root.length + 1) : target) ||
+          !localFileTarget(target, root)) return abstain;
+      if (original.reason !== 'wrong_repo') return original;
+      if (_utils.isCanonicalProjectSlug(original.actionProject) && original.actionProject !== project) return original;
+      const local = assessAction(surface, toolName, toolInput, runtimeMeta, project);
+      if (local.reason === 'language_match') {
+        return { ...local, touched: false, eligible: true, reason: 'localFile' };
+      }
+      return local;
+    }
+    if (/^(?:Bash|Shell)$/.test(toolName)) {
+      const cmd = toolInput?.command || toolInput?.cmd;
+      if (typeof cmd !== 'string') return original;
+      const cd = cmd.match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&\s*([^;&|\r\n]+)$/);
+      if (cd && scope.worktreePath(cd[1] || cd[2] || cd[3], root) !== root) return abstain;
+      const lang = _utils.normalizeTechLabel(surface.scope?.lang);
+      if (localCommandMatches(cd ? cd[4] : cmd, lang) && (!target || target === root) &&
+          ['wrong_task','wrong_repo'].includes(original.reason)) {
+        return { ...original, actionProject: project, touched: false, eligible: true, reason: 'localCommand' };
+      }
+    }
+  }
   if (original.reason !== 'wrong_repo' && original.reason !== 'wrong_task') return original;
   const slug = runtimeMeta.project_slug;
   if (!_utils.isCanonicalProjectSlug(slug) || !runtimeMeta.cwd) return original;
@@ -211,6 +243,13 @@ function assessHintUsage(surface, toolName, toolInput, runtimeMeta = {}) {
       (!scopedProject || scopedProject === project)) {
     const target = _utils.extractProjectPath(toolInput || {});
     if (!checkoutTarget(pin.root, toolName, toolInput)) {
+      // Only the final script has a known target. A project-wide claim or a
+      // different language cannot inherit eligibility from this one step.
+      if (_utils.normalizeTechLabel(surface.scope?.lang) === 'python' &&
+          require('./pinned-script').queryFor(toolName, toolInput, runtimeMeta)) {
+        return { ...original, actionProject: project, actionDomain: 'Python', actionKind: 'code',
+          reason: 'localCommand', eligible: true, touched: false };
+      }
       // A mixed script can mention several worktrees or expand variables.
       // Neither deliver nor train wrong_repo from the longest-path heuristic.
       if (!target || target === pin.root || target.startsWith(pin.root + '/')) {
@@ -359,6 +398,16 @@ function isPromptOnlySuggestionState(state) {
 // remote client (e.g. codex-windows) does not echo surfacedIds back at posttool
 // time, which was leaving 100% of posttool calls with surfacedCount:0 and
 // emitting zero FOLLOWED/IGNORED/IRRELEVANT verdicts (Gate 4 starvation).
+// Partition diagnostics by the full session (the file name can be truncated),
+// runtime and server-computed input digest. This never controls authorization.
+function pendingCall(meta) {
+  if (!meta.sourceSession || typeof meta.toolUseId !== 'string' ||
+      !meta.toolUseId.trim() || !meta.inputHash) return null;
+  return _crypto.createHash('sha256').update(JSON.stringify([
+    meta.sourceSession, meta.sourceRuntime, meta.toolUseId, meta.inputHash,
+  ])).digest('hex');
+}
+
 function stashSurfacedHints(surfacedPoints, meta = {}) {
   const incoming = Array.isArray(surfacedPoints) ? surfacedPoints : [];
   if (incoming.length === 0) return { stashed: 0 };
@@ -366,10 +415,14 @@ function stashSurfacedHints(surfacedPoints, meta = {}) {
   if (!track.pending || typeof track.pending !== "object" || Array.isArray(track.pending)) track.pending = {};
   const nowIso = new Date().toISOString();
   let stashed = 0;
+  const owner = pendingCall(meta);
   for (const surface of incoming) {
     if (!surface?.id || !surface?.collection) continue;
-    const key = `${surface.collection}:${surface.id}`;
-    if (!track.pending[key]) { track.pending[key] = { ...surface, surfacedAt: nowIso, noTouchCount: 0 }; stashed++; }
+    const key = [surface.collection, surface.id, ...(owner ? [owner] : [])].join(':');
+    if (!track.pending[key]) {
+      track.pending[key] = { ...surface, owner, surfacedAt: nowIso, noTouchCount: 0 };
+      stashed++;
+    }
   }
   _session.writeSessionTrack(track, meta);
   return { stashed };
@@ -383,11 +436,16 @@ async function reconcilePendingHints(surfacedPoints, toolName, toolInput, meta =
   const incoming = Array.isArray(surfacedPoints) ? surfacedPoints : [];
   const results = { touched: [], pending: [], implicitUnused: [], expired: [] };
 
-  for (const surface of incoming) {
+  // Tagged posts acknowledge a server stash. A late duplicate echo must not
+  // create another pending hint. Untagged legacy clients keep their old path.
+  const owner = pendingCall(meta);
+  for (const surface of owner ? [] : incoming) {
     if (!surface?.id || !surface?.collection) continue;
     const key = `${surface.collection}:${surface.id}`;
+    if (Object.values(track.pending).some(p => p.owner && p.id === surface.id &&
+        p.collection === surface.collection)) continue;
     if (!track.pending[key]) {
-      track.pending[key] = { ...surface, surfacedAt: nowIso, noTouchCount: 0 };
+      track.pending[key] = { ...surface, owner: null, surfacedAt: nowIso, noTouchCount: 0 };
     }
   }
 
@@ -399,35 +457,28 @@ async function reconcilePendingHints(surfacedPoints, toolName, toolInput, meta =
       continue;
     }
 
+    if (pending.owner && pending.owner !== owner) continue;
     const assessment = assessHintUsage(pending, toolName, toolInput, meta);
+    if (pending.owner && !assessment.touched) {
+      // The issuing call has finished. Following commands are independent
+      // and cannot turn an inconclusive assessment into negative feedback.
+      _activity.activityLog({ op: 'implicit-unverified', collection: pending.collection,
+        pointId: _session.shortPointId(pending.id), reason: assessment.reason,
+        tool: toolName, ..._utils.normalizeSourceMeta(meta) });
+      delete track.pending[key];
+      continue;
+    }
     // Eligibility proves neither use nor rejection. Leave the TTL intact.
     if (assessment.eligible || assessment.abstain) {
       results.pending.push({ collection: pending.collection, id: pending.id, count: pending.noTouchCount, reason: assessment.reason });
       continue;
     }
     if (assessment.touched) {
-      await _qdrant.updatePointPayload(
-        pending.collection, pending.id,
-        _hittrack.applyHitUpdateWithContext({
-          projectSlug: assessment.actionProject || null,
-          sourceSession: meta.sourceSession || null,
-          sourceKind: meta.sourceKind || null,
-        })
-      );
+      // Context overlap clears the pending record. It cannot establish that
+      // the agent applied a lesson or justify a positive training label.
       _activity.activityLog({
         op: 'implicit-touch', collection: pending.collection,
         pointId: _session.shortPointId(pending.id), reason: assessment.reason,
-        tool: toolName, ..._utils.normalizeSourceMeta(meta),
-      });
-      // Emit explicit feedback event so dashboard precision aggregator counts
-      // this deterministic touch as FOLLOWED. Payload already updated above
-      // via applyHitUpdateWithContext — this is a metric-visibility signal
-      // only, no double-write.
-      _activity.activityLog({
-        op: 'feedback', source: 'implicit',
-        collection: pending.collection,
-        pointId: _session.shortPointId(pending.id),
-        verdict: 'FOLLOWED', reason: assessment.reason,
         tool: toolName, ..._utils.normalizeSourceMeta(meta),
       });
       delete track.pending[key];
@@ -520,9 +571,9 @@ async function reconcileStalePromptSuggestions(state, nextPromptMeta = {}) {
 
 const _crypto = require('crypto');
 
-function _dedupHash(exp) {
+function _dedupHash(exp, project) {
   const key = `${exp.type || ''}:${exp.context || ''}:${(exp.excerpt || '').slice(0, 200)}`;
-  return _crypto.createHash('sha1').update(key).digest('hex').slice(0, 12);
+  return _crypto.createHash('sha1').update(JSON.stringify([project, key])).digest('hex').slice(0, 12);
 }
 
 const _recentHashes = new Map();
@@ -563,7 +614,11 @@ async function extractFromSession(transcript, projectPath, meta = {}) {
       : _context.detectMistakes(transcript));
   _activity.logCostCall('extract', 'local', 'session-extract', _activity.estimateTextUnits(transcript, 12000), { project: projectPath || null, experiences: experiences.length });
   if (experiences.length === 0) {
-    _log('no experiences detected', { project: projectPath });
+    const lines = transcript.split('\n');
+    const calls = _context.parseToolEvents(lines);
+    _log('no experiences detected', { project: projectPath, sourceKind: meta.sourceKind,
+      calls: calls.length, resolved: calls.filter(c => c.success !== undefined).length,
+      corrections: lines.filter(_context.isUserCorrectionLine).length });
     _activity.activityLog({ op: 'extract', experiences: 0, stored: 0, project: projectPath || null });
     return 0;
   }
@@ -577,13 +632,14 @@ async function extractFromSession(transcript, projectPath, meta = {}) {
   const pending = [];
   for (let i = 0; i < capped.length; i++) {
     const exp = capped[i];
-    const hash = _dedupHash(exp);
+    const project = exp._projectSlug || meta.project_slug || _utils.extractCanonicalProjectSlug(projectPath) || projectPath || null;
+    const hash = _dedupHash(exp, project);
     if (_isDuplicate(hash)) {
       _log('dedup skip', { i, type: exp.type, hash, project: projectPath });
       _activity.activityLog({ op: 'extract-skip', reason: 'dedup', type: exp.type, hash, project: projectPath || null });
       continue;
     }
-    pending.push({ i, exp });
+    pending.push({ i, exp, hash });
   }
 
   // Each surviving experience is independent: extractQA (a slow ~9s extract-model LLM
@@ -592,7 +648,7 @@ async function extractFromSession(transcript, projectPath, meta = {}) {
   // Promise.all) so a 10-experience session can't hammer the brain provider's rate
   // limit or Qdrant. `stored++` is safe: single-threaded, only mutated synchronously
   // between awaits.
-  async function processOne({ i, exp }) {
+  async function processOne({ i, exp, hash }) {
     try {
       // Per-experience slug (client-resolved from this experience's own touched
       // files) wins over the session-level slug, so a session spanning multiple
@@ -614,6 +670,7 @@ async function extractFromSession(transcript, projectPath, meta = {}) {
         projectSlug,
       });
       if (!qa) {
+        _recentHashes.delete(hash);
         _log('brain returned null', { i, type: exp.type, project: projectPath });
         _activity.activityLog({ op: 'extract-skip', reason: 'brain_null', type: exp.type, project: projectPath || null });
         return;
@@ -636,7 +693,9 @@ async function extractFromSession(transcript, projectPath, meta = {}) {
       const result = await _evolution.storeExperience(qa, domain, projectSlug);
       _log('store result', { i, type: exp.type, result: { stored: result?.stored, merged: result?.merged, id: result?.id } });
       if (result?.stored || result?.merged) stored++;
+      else _recentHashes.delete(hash);
     } catch (err) {
+      _recentHashes.delete(hash);
       _log('extract error', { i, type: exp.type, error: err?.message, stack: (err?.stack || '').split('\n').slice(0, 3).join(' | '), project: projectPath });
     }
   }

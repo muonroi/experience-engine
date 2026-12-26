@@ -32,7 +32,15 @@ function makeTempHome() {
   return homeDir;
 }
 
+function stateFile(home, sourceSession, cwd, tool, input) {
+  const owner = require(path.join(__srcdir, 'src/tool-outcome.js'));
+  const meta = {sourceSession, sourceKind: 'codex-hook', sourceRuntime: owner.sourceRuntime?.(null, {}) || 'codex-windows'};
+  return path.join(home, '.experience', 'tmp', owner.suggestionName(meta, cwd, tool, input));
+}
+
 function copyRuntime(homeDir, files) {
+  fs.mkdirSync(path.join(homeDir, '.experience', 'src'), {recursive:true});
+  fs.copyFileSync(path.join(__srcdir, 'src/tool-outcome.js'), path.join(homeDir, '.experience', 'src/tool-outcome.js'));
   for (const file of files) {
     fs.copyFileSync(path.join(__srcdir, file), path.join(homeDir, '.experience', file));
   }
@@ -151,9 +159,19 @@ test('remote interceptor and posttool hooks proxy through VPS APIs', { skip: REM
     assert.equal(received[0].url, '/api/intercept');
     assert.equal(received[0].body.cwd, '/repo/storyflow');
 
-    const statePath = path.join(homeDir, '.experience', 'tmp', 'last-suggestions.json');
+    const statePath = stateFile(homeDir, 'sess-1', '/repo/storyflow', 'Bash', {command:'dotnet test'});
     assert.equal(fs.existsSync(statePath), true);
 
+    // Parallel calls cannot borrow or clear this result.
+    for (const [session_id, command] of [['sess-2', 'dotnet test'], ['sess-1', 'dotnet build']]) {
+      const unrelated = await runHook(homeDir, 'interceptor-post.js', {
+        hook_event_name: 'PostToolUse', session_id, tool_name: 'Bash',
+        tool_input: { command }, tool_response: { output: 'ok' }, cwd: '/repo/storyflow',
+      });
+      assert.equal(unrelated.status, 0);
+      assert.deepEqual(received.at(-1).body.surfacedIds, []);
+      assert.equal(fs.existsSync(statePath), true);
+    }
     const post = await runHook(homeDir, 'interceptor-post.js', {
       hook_event_name: 'PostToolUse',
       session_id: 'sess-1',
@@ -163,8 +181,8 @@ test('remote interceptor and posttool hooks proxy through VPS APIs', { skip: REM
       cwd: '/repo/storyflow',
     });
     assert.equal(post.status, 0);
-    assert.equal(received[1].url, '/api/posttool');
-    assert.equal(received[1].body.surfacedIds.length, 1);
+    assert.equal(received.at(-1).url, '/api/posttool');
+    assert.equal(received.at(-1).body.surfacedIds[0].id, 'remote-1');
     assert.equal(fs.existsSync(statePath), false);
   } finally {
     server.close();
@@ -215,7 +233,7 @@ test('remote prompt hook proxies prompt search to VPS', { skip: REMOTE_POSITIVE_
     assert.doesNotMatch(promptText, /\[Model Route\]/);
     assert.equal(received[0].url, '/api/intercept');
     assert.equal(received[0].body.toolName, 'UserPrompt');
-    const statePath = path.join(homeDir, '.experience', 'tmp', 'last-suggestions.json');
+    const statePath = stateFile(homeDir, 'sess-2', '/repo/storyflow');
     assert.equal(fs.existsSync(statePath), true);
     const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     assert.equal(state.tool, 'UserPrompt');
@@ -232,7 +250,7 @@ test('remote prompt hook proxies prompt search to VPS', { skip: REMOTE_POSITIVE_
 test('remote prompt hook posts stale prompt-only reconcile before next intercept', { skip: REMOTE_POSITIVE_SKIP }, async () => {
   const homeDir = makeTempHome();
   copyRuntime(homeDir, ['interceptor-prompt.js', 'remote-client.js']);
-  const statePath = path.join(homeDir, '.experience', 'tmp', 'last-suggestions.json');
+  const statePath = stateFile(homeDir, 'sess-remote-stale-next', '/repo/storyflow');
   fs.writeFileSync(statePath, JSON.stringify({
     ts: new Date(Date.now() - 11_000).toISOString(),
     tool: 'UserPrompt',
@@ -240,7 +258,7 @@ test('remote prompt hook posts stale prompt-only reconcile before next intercept
     surfacedIds: [{ collection: 'experience-selfqa', id: 'prompt-stale-1' }],
     prompt: 'previous remote prompt',
     cwd: '/repo/storyflow',
-    sourceSession: 'sess-remote-stale-old',
+    sourceSession: 'sess-remote-stale-next',
   }, null, 2));
 
   const received = [];
@@ -287,7 +305,7 @@ test('remote prompt hook posts stale prompt-only reconcile before next intercept
 test('remote prompt stale reconcile failure does not block prompt output', { skip: SERVER_BLOCKED ? 'sandbox blocks local test server or child node processes' : false }, async () => {
   const homeDir = makeTempHome();
   copyRuntime(homeDir, ['interceptor-prompt.js', 'remote-client.js']);
-  const statePath = path.join(homeDir, '.experience', 'tmp', 'last-suggestions.json');
+  const statePath = stateFile(homeDir, 'sess-remote-stale-slow', '/repo/storyflow');
   fs.writeFileSync(statePath, JSON.stringify({
     ts: new Date(Date.now() - 11_000).toISOString(),
     tool: 'UserPrompt',
@@ -381,7 +399,7 @@ test('remote PostToolUse hook queues when VPS posttool is slow', { skip: SERVER_
 
   const tmpDir = path.join(homeDir, '.experience', 'tmp');
   fs.mkdirSync(tmpDir, { recursive: true });
-  fs.writeFileSync(path.join(tmpDir, 'last-suggestions.json'), JSON.stringify({
+  fs.writeFileSync(stateFile(homeDir, 'sess-slow-post', '/repo/storyflow', 'Bash', {command:'dotnet test'}), JSON.stringify({
     ts: new Date().toISOString(),
     tool: 'Bash',
     surfacedIds: [{ collection: 'experience-behavioral', id: 'slow-1' }],

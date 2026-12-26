@@ -115,33 +115,20 @@ function writeLastSuggestionsState(tool, surfacedIds, sourceMeta, promptMeta = {
       sourceKind: sourceMeta?.sourceKind || null,
       sourceRuntime: sourceMeta?.sourceRuntime || null,
     };
-    fs.writeFileSync(path.join(tmpDir, 'last-suggestions.json'), JSON.stringify(state, null, 2), 'utf8');
+    const owner = _loadInstalled('src/tool-outcome.js');
+    const name = owner?.suggestionName?.(sourceMeta, promptMeta.cwd);
+    if (!name) return;
+    owner.saveSuggestion(tmpDir, name, state);
     activityLog({
       stage: 'state_written',
       tool,
-      stateFile: 'last-suggestions.json',
+      stateFile: name,
       surfacedCount: surfacedIds.length,
       sourceHook: state.sourceHook,
       surfaced: surfacedIds.slice(0, 8).map(s => ({ collection: s.collection, pointId: String(s.id || '').slice(0, 8) })),
       ...sourceMeta
     });
   } catch (err) { swallow('interceptor-prompt.writeSuggestionsState', err); }
-}
-
-function statePath() {
-  return path.join(EXP_DIR, 'tmp', 'last-suggestions.json');
-}
-
-function readLastSuggestionsState() {
-  try {
-    return JSON.parse(fs.readFileSync(statePath(), 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-function deleteLastSuggestionsState() {
-  safeUnlink(statePath(), 'interceptor-prompt.unlinkState');
 }
 
 function isPromptOnlyState(state) {
@@ -202,7 +189,9 @@ function withTimeout(promise, timeoutMs) {
 }
 
 async function reconcileStalePromptState(data, sourceMeta, prompt) {
-  const state = readLastSuggestionsState();
+  const owner = _loadInstalled('src/tool-outcome.js');
+  const name = owner?.suggestionName?.(sourceMeta, data.cwd);
+  const state = name && owner.takeSuggestion(path.join(EXP_DIR, 'tmp'), name, PROMPT_STALE_MS);
   if (!isStalePromptOnlyState(state)) return;
   const nextPromptMeta = {
     prompt,
@@ -247,8 +236,7 @@ async function reconcileStalePromptState(data, sourceMeta, prompt) {
     }
   } catch (error) {
     debugLog({ stage: 'prompt_stale_error', message: error?.message || String(error) });
-  } finally {
-    deleteLastSuggestionsState();
+
   }
 }
 

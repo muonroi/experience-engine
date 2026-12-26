@@ -20,7 +20,15 @@ function makeTempHome() {
   return homeDir;
 }
 
+function stateFile(home, sourceSession, cwd, tool, input) {
+  const owner = require(path.join(__srcdir, 'src/tool-outcome.js'));
+  const meta = {sourceSession, sourceKind: 'codex-hook', sourceRuntime: owner.sourceRuntime?.(null, {}) || 'codex-windows'};
+  return path.join(home, '.experience', 'tmp', owner.suggestionName(meta, cwd, tool, input));
+}
+
 function copyRuntime(homeDir, files) {
+  fs.mkdirSync(path.join(homeDir, '.experience', 'src'), {recursive:true});
+  fs.copyFileSync(path.join(__srcdir, 'src/tool-outcome.js'), path.join(homeDir, '.experience', 'src/tool-outcome.js'));
   for (const file of files) {
     fs.copyFileSync(path.join(__srcdir, file), path.join(homeDir, '.experience', file));
   }
@@ -176,7 +184,7 @@ test('local UserPromptSubmit emits valid JSON payload and suppresses stray stdou
   assert.doesNotMatch(result.stdout, /\[Model Router\] ->/);
   assert.doesNotMatch(result.stdout, /noisy console log/);
 
-  const statePath = path.join(homeDir, '.experience', 'tmp', 'last-suggestions.json');
+  const statePath = stateFile(homeDir, 'sess-local-prompt', '/repo/experience-engine');
   assert.equal(fs.existsSync(statePath), true);
   const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   assert.equal(state.tool, 'UserPrompt');
@@ -203,7 +211,7 @@ test('local UserPromptSubmit suppresses low-score prompt suggestions', { skip: C
   assert.equal(result.status, 0);
   assert.equal(result.stderr, '');
   assert.equal(result.stdout, '');
-  assert.equal(fs.existsSync(path.join(homeDir, '.experience', 'tmp', 'last-suggestions.json')), false);
+  assert.equal(fs.existsSync(stateFile(homeDir, 'sess-low-score-prompt', '/repo/experience-engine')), false);
 });
 
 test('local UserPromptSubmit keeps high-score prompt suggestions', { skip: CHILD_BLOCKED ? 'sandbox blocks child node processes' : false }, () => {
@@ -222,7 +230,7 @@ test('local UserPromptSubmit keeps high-score prompt suggestions', { skip: CHILD
   assert.equal(result.stderr, '');
   const payload = JSON.parse(result.stdout || '{}');
   assert.match(payload.hookSpecificOutput?.additionalContext || '', /High score prompt guidance/);
-  const state = JSON.parse(fs.readFileSync(path.join(homeDir, '.experience', 'tmp', 'last-suggestions.json'), 'utf8'));
+  const state = JSON.parse(fs.readFileSync(stateFile(homeDir, 'sess-high-score-prompt', '/repo/experience-engine'), 'utf8'));
   assert.equal(state.surfacedIds[0].id, 'highscor');
 });
 
@@ -293,7 +301,7 @@ test('local UserPromptSubmit reconciles stale prompt-only state before next prom
   },
   _activityLog: () => {},
 };`);
-  const statePath = path.join(homeDir, '.experience', 'tmp', 'last-suggestions.json');
+  const statePath = stateFile(homeDir, 'sess-next-prompt', '/repo/experience-engine');
   fs.writeFileSync(statePath, JSON.stringify({
     ts: new Date(Date.now() - 11_000).toISOString(),
     tool: 'UserPrompt',
@@ -301,7 +309,7 @@ test('local UserPromptSubmit reconciles stale prompt-only state before next prom
     surfacedIds: [{ collection: 'experience-selfqa', id: 'oldhint' }],
     prompt: 'previous prompt that showed a hint',
     cwd: '/repo/experience-engine',
-    sourceSession: 'sess-old-prompt',
+    sourceSession: 'sess-next-prompt',
   }, null, 2));
 
   const result = runHook(homeDir, 'interceptor-prompt.js', {

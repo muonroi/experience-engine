@@ -145,7 +145,7 @@ function parseTranscriptToolCall(line) {
   const match = String(line || '').match(/^ToolCall\s+([^:]+):\s*([\s\S]*)$/i);
   if (!match) return null;
   return {
-    toolName: match[1].trim(),
+    toolName: /^edit_file$/i.test(match[1].trim()) ? 'Edit' : match[1].trim(),
     summary: match[2].trim(),
   };
 }
@@ -925,7 +925,20 @@ function normalizeCliTranscript(text) {
     const body = m[2].replace(/[\r\n]+/g, ' ');
     if (m[1] === 'User') lines.push('User: ' + body);
     else if (m[1] === 'Assistant response') lines.push('Assistant: ' + body);
-    else if (/^Tool result(?: from .+)?$/.test(m[1])) lines.push('ToolOutput: ' + body);
+    else if (/^Tool result(?: from .+)?$/.test(m[1])) {
+      // Read only the typed status of a matching shell result. A file being
+      // read can itself contain exitCode examples and must stay plain text.
+      const last = parseTranscriptToolCall(lines.at(-1));
+      if (last && /^bash$/i.test(last.toolName) && /^Tool result from bash$/i.test(m[1]) && body.startsWith('{')) {
+        try {
+          const envelope = JSON.parse(body);
+          const result = envelope.type === 'json' ? envelope.value : envelope;
+          const code = result?.exitCode ?? result?.exit_code;
+          if (Number.isSafeInteger(code) && code >= 0) lines.push('Bash exit ' + code);
+        } catch { /* truncated output has no reliable structured status */ }
+      }
+      lines.push('ToolOutput: ' + body);
+    }
     else if (m[1] === 'Tool call') {
       for (const call of body.split(/\);\s+(?=[\w.-]+\()/)) {
         const parsed = call.match(/^([\w.-]+)\((.*)$/);

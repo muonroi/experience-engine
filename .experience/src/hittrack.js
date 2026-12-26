@@ -53,9 +53,10 @@ function betaSourceFor(source, disposition) {
   return null;
 }
 
-function applySurfaceUpdate(data) {
+function applySurfaceUpdate(data, recallMode = false) {
   ensureSignalMetrics(data);
   data.surfaceCount = (data.surfaceCount || 0) + 1;
+  if (recallMode === true) data.activeRecallCount = (data.activeRecallCount || 0) + 1;
   data.lastSurfacedAt = new Date().toISOString();
   return data;
 }
@@ -138,7 +139,7 @@ function applyNoiseDispositionData(disposition, source = 'manual', reason = null
     if (!normalizedDisposition) return data;
     const scopedReason = normalizeNoiseReason(reason);
     if ((normalizedDisposition === 'irrelevant' || normalizedDisposition === 'unused')
-        && (scopedReason === 'wrong_repo' || scopedReason === 'wrong_language')) {
+        && (scopedReason === 'wrong_repo' || scopedReason === 'wrong_language' || scopedReason === 'wrong_task')) {
       // Keep diagnostics separate from global score, beta, TTL and deletion counters.
       recordNoiseMetadataData(data, source, null);
       data.lastNoiseReason = scopedReason;
@@ -147,6 +148,8 @@ function applyNoiseDispositionData(disposition, source = 'manual', reason = null
       const ctx = options.callerContext;
       const history = Array.isArray(data.noiseContextHistory) ? data.noiseContextHistory : [];
       history.push({ ts: new Date().toISOString(), verdict: 'IRRELEVANT', reason: scopedReason,
+        ...(scopedReason === 'wrong_task' && typeof options.sessionId === 'string' && options.sessionId.length <= 128
+          ? { sessionId: options.sessionId } : {}),
         lang: ctx?.lang || null, framework: ctx?.framework || null, project_slug: ctx?.project_slug || null });
       data.noiseContextHistory = history.slice(-50);
       _noise.narrowScope(data);
@@ -180,8 +183,8 @@ async function recordHit(collection, pointId, options = {}) {
   await updatePointPayload(collection, pointId, (data) => applyHitUpdate(data, { source: 'manual', sessionId: options.sessionId || null }));
 }
 
-async function recordSurface(collection, pointId) {
-  await updatePointPayload(collection, pointId, applySurfaceUpdate);
+async function recordSurface(collection, pointId, recallMode = false) {
+  await updatePointPayload(collection, pointId, data => applySurfaceUpdate(data, recallMode));
 }
 
 async function recordHoldoutOutcome(collection, pointId, outcome = {}) {
@@ -219,7 +222,7 @@ async function recordFeedback(collection, pointId, verdictOrFollowed, reason = n
   // narrow scope (exclude specific lang/project) instead of full supersede.
   const updateFn = (data) => {
     baseUpdateFn(data);
-    if (callerContext && !['wrong_repo', 'wrong_language'].includes(normalizedReason) && (verdict === 'IGNORED' || verdict === 'IRRELEVANT')) {
+    if (callerContext && !['wrong_repo', 'wrong_language', 'wrong_task'].includes(normalizedReason) && (verdict === 'IGNORED' || verdict === 'IRRELEVANT')) {
       if (!Array.isArray(data.noiseContextHistory)) data.noiseContextHistory = [];
       data.noiseContextHistory.push({
         ts: new Date().toISOString(),
@@ -263,7 +266,7 @@ async function recordFeedback(collection, pointId, verdictOrFollowed, reason = n
 async function recordJudgeFeedback(collection, pointId, verdict, reason = null, options = {}) {
   const normalized = normalizeFeedbackVerdict(verdict);
   if (!normalized) return false;
-  return recordFeedback(collection, pointId, normalized, reason, { source: 'judge', sessionId: options.sessionId || null });
+  return recordFeedback(collection, pointId, normalized, reason, { source: 'judge', sessionId: options.sessionId || null, callerContext: options.callerContext || null });
 }
 
 module.exports = {

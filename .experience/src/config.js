@@ -66,8 +66,19 @@ function _tryDecrypt(value) {
   } catch { return value; }
 }
 
+// Operator failover is read-only. Keep the original config and credentials intact
+// and select the entire configured target together, including extraction.
 function cfgValue(key, envKey, fallback) {
   const cfg = getConfig();
+  if (process.env.EXPERIENCE_PREFER_FALLBACK === '1' &&
+      cfg.brainFallback === 'siliconflow' &&
+      cfg.brainFallbackEndpoint === 'https://api.siliconflow.com/v1/chat/completions' &&
+      typeof cfg.brainFallbackModel === 'string' && cfg.brainFallbackModel.trim() &&
+      typeof cfg.brainFallbackKey === 'string' && cfg.brainFallbackKey.trim()) {
+    if (key === 'brainFallback') return '';
+    const match = /^brain(?:Extract)?(Provider|Model|Endpoint|Key)$/.exec(key);
+    if (match) return match[1] === 'Provider' ? cfg.brainFallback : _tryDecrypt(cfg['brainFallback' + match[1]]);
+  }
   const raw = cfg[key] ?? process.env[envKey] ?? fallback;
   return _tryDecrypt(raw);
 }

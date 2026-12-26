@@ -107,3 +107,25 @@ test('structured shell signals outrank text and preserve failures',()=>{
   assert.equal(strictOutcome({...input,exitCode:0,hookEvent:'PostToolUseFailure'}).failure,'fail');
   assert.equal(strictOutcome({...input,runtime:'claude-code',toolResponse:'text'}).outcomeEvidence,'claude_event');
 });
+
+test('suggestions bind runtime, session, directory and invocation, with a single consumer', () => {
+  const { suggestionName, saveSuggestion, takeSuggestion } = require('../../.experience/src/tool-outcome');
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'hint-owner-'));
+  const meta = {sourceSession: 's/../1', sourceRuntime: 'codex', sourceKind: 'codex-hook'};
+  const name = (m=meta, cwd='/repo', id='first') => suggestionName(m, cwd, 'Bash', {command:'npm test'}, id);
+  try {
+    assert.equal(name({}), null);
+    assert.match(name(), /^suggestion-[a-f0-9]{64}\.json$/);
+    const state = {ts:new Date().toISOString(), surfacedIds:[{id:'one'}]};
+    saveSuggestion(dir,name(),state);
+    for (const other of [name({...meta,sourceSession:'other'}), name({...meta,sourceRuntime:'gemini'}),
+      name(meta,'/other'), name(meta,'/repo','second'), suggestionName(meta,'/repo')]) {
+      assert.equal(takeSuggestion(dir,other),null);
+    }
+    assert.equal(takeSuggestion(dir,name(),10000),null);
+    assert.deepEqual(takeSuggestion(dir,name()),state);
+    assert.equal(takeSuggestion(dir,name()),null);
+    assert.deepEqual(fs.readdirSync(dir),[]);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});

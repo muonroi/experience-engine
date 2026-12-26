@@ -1,6 +1,6 @@
 /**
  * tool-outcome.js — strict tool-call outcome classification for the lift experiment.
- * Zero dependencies (node:crypto only), so the hooks, the server and the tools/
+ * Zero dependencies (Node built-ins only), so the hooks, the server and the tools/
  * analyzers can all share ONE definition of "this call failed".
  *
  * Why not reuse classifyOutcome / classifyPostToolOutcome (interceptor-post.js,
@@ -186,7 +186,57 @@ function sourceRuntime(override, env = process.env, data = {}, platform = proces
   return { darwin: 'codex-macos', win32: 'codex-windows', linux: 'codex-linux' }[platform] || 'codex';
 }
 
+// Match a suggestion only to the invocation that requested it. A prompt has
+// no invocation and is consumed by the next action in its own session/cwd.
+function suggestionName(meta, cwd, tool = 'UserPrompt', input = {}, callId = null) {
+  if (typeof meta?.sourceSession !== 'string' || !meta.sourceSession.trim()) return null;
+  const key = [meta.sourceRuntime, meta.sourceKind, meta.sourceSession, cwd || process.cwd(),
+    tool, callId || null, inputHash(tool, input)];
+  return 'suggestion-' + crypto.createHash('sha256').update(JSON.stringify(key)).digest('hex') + '.json';
+}
+
+function saveSuggestion(dir, name, state) {
+  if (!name) return;
+  const fs = require('node:fs');
+  const file = require('node:path').join(dir, name);
+  const temp = file + '.' + crypto.randomUUID();
+  try {
+    fs.writeFileSync(temp, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, file);
+  } finally {
+    try { fs.unlinkSync(temp); } catch { /* already renamed */ }
+  }
+}
+
+// Atomic ownership prevents two parallel post hooks from judging one hint.
+// A new pre hook can safely publish to the same path while the owner runs.
+function takeSuggestion(dir, name, staleOnlyMs = 0) {
+  if (!name) return null;
+  const fs = require('node:fs');
+  const file = require('node:path').join(dir, name);
+  const claim = file + '.' + crypto.randomUUID();
+  try {
+    if (staleOnlyMs) {
+      const prior = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Date.now() - Date.parse(prior.ts) < staleOnlyMs) return null;
+    }
+    fs.renameSync(file, claim);
+    try {
+      const state = JSON.parse(fs.readFileSync(claim, 'utf8'));
+      const age = Date.now() - Date.parse(state.ts);
+      if (!Number.isFinite(age) || age < 0) return null;
+      if (age < staleOnlyMs) {
+        // A new prompt raced the stale read. Never overwrite a newer state.
+        try { fs.linkSync(claim, file); } catch { /* newer owner */ }
+        return null;
+      }
+      return state;
+    } finally { fs.unlinkSync(claim); }
+  } catch { return null; }
+}
+
 module.exports = {
+  suggestionName, saveSuggestion, takeSuggestion,
   sourceRuntime,
   preToolIdentity,
   strictOutcome,

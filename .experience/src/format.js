@@ -171,7 +171,7 @@ function formatPoints(points, opts = {}) {
     // the hourly evolve cycle to mark it superseded. This closes the loop
     // where an agent reports the same hint as noise repeatedly because the
     // feedback signal hasn't yet decayed into the score.
-    if ((exp.irrelevantCount || 0) >= 3) {
+    if ((exp.irrelevantCount || 0) >= 3 && !(skipSearchScoreGate && point._contextualMatch === true)) {
       opts.onReject?.('irrelevant');
       log('debug', 'format_point_rejected', {
         reason: 'irrelevant_threshold',
@@ -192,9 +192,11 @@ function formatPoints(points, opts = {}) {
     if (exp.trigger) {
       line += `\n   When: ${exp.trigger.slice(0, 120)}`;
     }
+    const beforeWhy = line.length;
     if (exp.why) {
       line += `\n   Why: ${exp.why}`;
     }
+    const afterWhy = line.length;
     if (exp.conditions && typeof exp.conditions === 'object' && !Array.isArray(exp.conditions)) {
       const conds = [];
       if (exp.conditions.toolMatch) conds.push('tools: ' + exp.conditions.toolMatch.join(', '));
@@ -206,9 +208,11 @@ function formatPoints(points, opts = {}) {
     if (exp.evidenceClass) {
       line += `\n   Evidence: ${exp.evidenceClass}`;
     }
+    const beforeRule = line.length;
     if (exp.judgment) {
       line += `\n   Rule: ${exp.judgment.slice(0, 120)}`;
     }
+    const afterRule = line.length;
     const pid = String(point.id).slice(0, 8);
     const coll = point._collection || 'experience-behavioral';
     line += `\n   [id:${pid} col:${coll}]`;
@@ -220,6 +224,11 @@ function formatPoints(points, opts = {}) {
     // reads serverBaseUrl + token from ~/.experience/config.json (works on thin
     // clients; raw `POST /api/feedback` no-ops against a remote VPS).
     line += `\n   ↩ feedback: node ~/.experience/exp-feedback.js followed|ignored|noise ${pid} ${coll} [reason]`;
+    // Never cut a procedure or its applicability conditions to fit the hook.
+    if (line.length > opts.lineBudget) {
+      const complete = line.slice(0, beforeWhy) + line.slice(afterWhy, beforeRule) + line.slice(afterRule);
+      if (complete.length <= opts.lineBudget) line = complete;
+    }
     opts.onLine?.(line, point);
     lines.push(line);
   }

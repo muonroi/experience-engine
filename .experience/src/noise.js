@@ -40,6 +40,15 @@ function isCodeSpecificHint(data) {
 
 function shouldSuppressForNoise(data, context = {}) {
   if (!data || typeof data !== 'object') return { suppress: false };
+  // A different task is evidence about this session only. Anonymous feedback
+  // remains diagnostic. Do not let it disable the lesson across projects.
+  if (context.sessionId && context.queryProjectSlug && Array.isArray(data.noiseContextHistory) &&
+      data.noiseContextHistory.some(h => {
+        if (h?.reason !== 'wrong_task' || h.sessionId !== context.sessionId ||
+            h.project_slug !== context.queryProjectSlug) return false;
+        const age = Date.now() - Date.parse(h.ts);
+        return age >= 0 && age < 2 * 60 * 60 * 1000;
+      })) return { suppress: true, reason: 'wrong_task' };
   if (hasRecentValidatedConfirmation(data)) return { suppress: false, reason: 'recent_validation' };
   const counts = data.noiseReasonCounts || {};
   const queryProjectSlug = context.queryProjectSlug || null;

@@ -179,7 +179,9 @@ console.log('\nTest 6: formatPoints includes Why line');
 
 console.log('\nTest 7: PostToolUse hook processes state file');
 {
-  const STATE_FILE = path.join(TEST_HOME, '.experience', 'tmp', 'last-suggestions.json');
+  const owner = require(path.join(__srcdir,'src/tool-outcome.js'));
+  const meta = {sourceSession:'why-scope', sourceKind:'codex-hook', sourceRuntime:owner.sourceRuntime?.(null) || 'codex-windows'};
+  const STATE_FILE = path.join(TEST_HOME, '.experience', 'tmp', owner.suggestionName(meta, process.cwd(), 'Edit', { old_string:'ILogger', new_string:'IMLog<MyService>' }));
 
   // Write a fresh state file
   const state = {
@@ -195,6 +197,7 @@ console.log('\nTest 7: PostToolUse hook processes state file');
     assert('State file written', fs.existsSync(STATE_FILE));
 
     const mockInput = JSON.stringify({
+      session_id: 'why-scope',
       tool_name: 'Edit',
       tool_input: { old_string: 'ILogger', new_string: 'IMLog<MyService>' },
       tool_response: { output: 'ok' },

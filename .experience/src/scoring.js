@@ -163,7 +163,14 @@ function confidenceGateDecision(point, data, ctx) {
 // clean entry below the display floor (0.54 * 0.76). Test retaining its original
 // confidence, never lowering the configured floor or changing the stored entry.
 function eligibleForRecallShadow(point, data, ctx) {
-  if (point?._collection !== SELFQA_COLLECTION || point._graphEdge || !data?.solution ||
+  // Evolution moves a confirmed lesson into T1. Keep its existing owner-only
+  // eligibility without making ordinary behavioral entries eligible.
+  const promoted = point?._collection === 'experience-behavioral' && data?.tier === 1 &&
+    data.createdFrom === 'session-extractor' && data.provenance?.kind === 'seed-support' &&
+    data.provenance.source === data.createdFrom && typeof data.promotedAt === 'string' &&
+    Number.isFinite(Date.parse(data.promotedAt)) && data.validatedCount >= 2 && data.hitCount >= 2 &&
+    point.payload?.scope_project_slug === ctx.project && data.scope?.project_slug === ctx.project;
+  if ((!promoted && point?._collection !== SELFQA_COLLECTION) || point._graphEdge || !data?.solution ||
       data.superseded || data.demoteReason || !Number.isFinite(data.confidence) ||
       data.confidence > 1 || data.confidence < (ctx.minConfidence ?? getMinConfidence()) ||
       !Number.isSafeInteger(data.hitCount) || data.hitCount < 1 ||
@@ -180,7 +187,8 @@ function eligibleForRecallShadow(point, data, ctx) {
   if (excluded != null && (!Array.isArray(excluded) || excluded.some(v => norm(v) === project))) return false;
 
   if (!point._lexicalOnly) {
-    return Number.isFinite(point.score) && point.score >= PROBATIONARY_T2_RAW_SCORE_THRESHOLD;
+    if (!Number.isFinite(point.score) || point.score < 0.50) return false;
+    if (point.score >= PROBATIONARY_T2_RAW_SCORE_THRESHOLD) return true;
   }
   // Lexical-only scores are synthetic. Require corroborating whole words in
   // the lesson itself, excluding project tokens and repeated query words.
@@ -190,6 +198,12 @@ function eligibleForRecallShadow(point, data, ctx) {
   if (terms.size < 2) return false;
   const content = new Set([...words(data.trigger), ...words(data.solution)]);
   const shared = [...terms].filter(t => content.has(t));
+  // Dense retrieval can also return a strong exact text match. Require
+  // substantial query coverage in addition to the owner and evidence checks.
+  if (!point._lexicalOnly) {
+    return shared.length >= 4 && shared.length / terms.size >= 0.70 &&
+      shared.filter(t => t.length >= 6).length >= 2;
+  }
   return shared.length >= 2 && shared.some(t => t.length >= 6);
 }
 
@@ -339,7 +353,13 @@ function rerankByQuality(points, queryDomain, queryProjectSlug, queryText = '', 
 
 function getSurfaceCountForProbation(data) {
   if (!data || typeof data !== 'object') return 0;
-  if (typeof data.surfaceCount === 'number') return data.surfaceCount;
+  if (typeof data.surfaceCount === 'number') {
+    // Explicit searches do not spend the limited passive trial. Preserve all
+    // historical exposure unless the active subset was recorded explicitly.
+    const active = data.activeRecallCount;
+    return Number.isSafeInteger(active) && active > 0 && active <= data.surfaceCount
+      ? data.surfaceCount - active : data.surfaceCount;
+  }
   return (data.signalVersion || 0) >= 2 ? 0 : (data.hitCount || 0);
 }
 

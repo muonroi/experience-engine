@@ -155,6 +155,83 @@ async function probeProject(vector, filter, project, parent, binding) {
 
 // --- interceptWithMeta: main entry point ---
 
+// Do not pass an expired embedding signal to Qdrant. Race the operation too,
+// since not every provider honours AbortSignal promptly.
+async function boundedLookup(parent, ms, lookup, stage) {
+  if (parent?.aborted) return null;
+  const child = new AbortController();
+  const cancel = () => child.abort();
+  const timer = setTimeout(cancel, ms);
+  parent?.addEventListener('abort', cancel, { once: true });
+  try {
+    const stopped = new Promise(resolve =>
+      child.signal.addEventListener('abort', () => resolve(null), { once: true }));
+    return await Promise.race([stopped, lookup(child.signal)]);
+  } catch (err) {
+    _logger.log('warn', 'project_lookup_failed', { stage, kind: err?.name || 'Error' });
+    return null;
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener('abort', cancel);
+  }
+}
+
+async function lookupSharedPrinciples(query, terms, signal, meta, context) {
+  const {name, recallTopK} = COLLECTIONS[0];
+  const key = 'scope_project_slug';
+  const filter = {
+    must: [{should: [{is_empty: {key}}, ...['any','all','*'].map(value => ({key,match:{value}}))]}],
+    must_not: [{is_empty:{key:'json'}}],
+  };
+  // Native scroll and sparse rows carry no collection field.
+  const scope = _scope.createFilter(meta, '', true, false, null, query);
+  const matches = rows => {
+    const shared = rows.map(p => ({...p, _collection:name, score:0.5, _lexicalOnly:true}))
+      .filter(p => _scope.strongSharedText(p, terms));
+    // A suppressed result must not win a race against a healthy provider.
+    // Reuse the normal gates, with no surface tracking or feedback writes.
+    const {kept} = _noise.filterNoiseSuppressedPoints(scope(shared, name), context);
+    return kept.filter(p => _format.formatPoints([p], {skipSearchScoreGate:true}).length > 0);
+  };
+  const sparse = matches(await _qdrant.searchCollectionSparse(name, query, recallTopK, signal, filter));
+  if (signal.aborted) return [];
+  if (sparse.length) return sparse;
+  const text = await _qdrant.searchCollectionLexical(name, query, recallTopK, signal, filter);
+  return _fusion.lexicalRank(matches(text), query);
+}
+
+// Delay the extra index query until the provider fails or gets slow. A
+// lexical miss must leave the provider the remainder of its original budget.
+async function broadLookup(query, terms, parent, fast, meta, context) {
+  return boundedLookup(parent, fast ? 3950 : 7950, async signal => {
+    const primary = new AbortController();
+    let timer;
+    const cancel = () => {
+      clearTimeout(timer);
+      primary.abort();
+    };
+    signal.addEventListener('abort', cancel, {once:true});
+    const dense = _embedding.getEmbedding(query, primary.signal).catch(err => {
+      _logger.log('warn','broad_embedding_failed',{kind:err?.name || 'Error'});
+      return null;
+    });
+    try {
+      const early = await Promise.race([dense, new Promise(resolve => {
+        timer = setTimeout(resolve, fast ? 2700 : 6400);
+      })]);
+      if (early || signal.aborted) return {vector:early};
+      const backup = boundedLookup(signal, 650,
+        child => lookupSharedPrinciples(query, terms, child, meta, context), 'shared-lexical');
+      const winner = await Promise.race([dense.then(vector => ({vector})), backup.then(rows => ({rows}))]);
+      if (winner.vector || winner.rows?.length) return winner;
+      return 'rows' in winner ? {vector:await dense} : {rows:await backup};
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      cancel();
+    }
+  }, 'broad');
+}
+
 async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   const sourceMeta = _utils.normalizeSourceMeta(meta);
   const runtime = _utils.resolveRuntimeFromSourceMeta(sourceMeta, _utils.detectRuntime(toolName));
@@ -200,15 +277,36 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   const shadowCtx = model && model.mode === 'shadow' ? _scoring.buildConfidenceCtx({ model: 'beta', sessionId: experiment.sessionId }) : null;
   const interceptId = experiment ? require('crypto').randomUUID() : null;
 
-  const query = _utils.buildQuery(toolName, toolInput);
-  const filePath = toolInput?.file_path || toolInput?.path || _utils.extractProjectPath(toolInput) || '';
+  const script = recallMode ? null : require('./src/pinned-script').identify(toolName, toolInput, sourceMeta);
+  // The cd directory alone has no extension. Use the same verified action
+  // for vector search, language exclusion and post-retrieval filtering.
+  const scopeMeta = script ? { ...sourceMeta, lang: 'Python' } : sourceMeta;
+  const query = script?.query || _utils.buildQuery(toolName, toolInput);
+  const filePath = script?.filePath || toolInput?.file_path || toolInput?.path || _utils.extractProjectPath(toolInput) || '';
   const queryDomain = _utils.detectContext(filePath);
   const queryProjectSlug = (sourceMeta && typeof sourceMeta.project_slug === 'string' && sourceMeta.project_slug.trim() ? sourceMeta.project_slug.toLowerCase().trim() : null) || _utils.extractProjectSlug(filePath) || null;
   const actionKind = _intercept.classifyActionKind(toolName, toolInput || {}, filePath);
-  const vector = await _embedding.getEmbedding(query, signal);
-  if (!vector) return null;
+  const embeddingStart = Date.now();
+  const scoped = _utils.isCanonicalProjectSlug(sourceMeta.project_slug) &&
+    !['any', 'all', '*', 'unknown'].includes(queryProjectSlug);
+  const allowText = scoped && (recallMode ? (strictProject || options.projectFirst === true)
+    : process.env.EXPERIENCE_PASSIVE_GUIDE_FALLBACK === '1' && hookRealtimeFastPath &&
+      _intercept.isActionKnownHook(toolName));
+  const sharedTerms = recallMode && !strictProject && !allowText && options.allowSharedText === true &&
+    (!sourceMeta.project_slug || scoped) ? _scope.sharedTerms(query) : null;
+  const broad = sharedTerms?.size >= 3;
+  const suppressionContext = { queryProjectSlug, queryDomain, actionKind, sessionId: sourceMeta.sourceSession };
+  const shared = broad ? await broadLookup(query, sharedTerms, signal, options.fast, scopeMeta, suppressionContext) : null;
+  const vector = broad ? shared?.vector : allowText
+    ? await boundedLookup(signal, recallMode ? (options.fast ? 3000 : 6700) : 1500,
+      child => _embedding.getEmbedding(query, child), 'embedding')
+    : await _embedding.getEmbedding(query, signal);
+  const searchStart = Date.now();
+  const textOnly = !vector;
+  if (signal?.aborted || (textOnly && !allowText && !shared?.rows?.length)) return null;
+  const retrievalMode = broad ? 'shared-lexical' : 'project-lexical';
 
-  const routePromise = !hookRealtimeFastPath && !skipRoute && _router.isRouterEnabled()
+  const routePromise = !textOnly && !hookRealtimeFastPath && !skipRoute && _router.isRouterEnabled()
     ? _router.routeModel(query, { files: [filePath].filter(Boolean), domain: queryDomain }, runtime).catch(() => null)
     : Promise.resolve(null);
 
@@ -221,7 +319,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   const projectFirst = recallMode && !strictProject && options.projectFirst === true &&
     _utils.isCanonicalProjectSlug(sourceMeta?.project_slug) &&
     !['any', 'all', '*', 'unknown'].includes(queryProjectSlug);
-  const queryFilter = !recallMode ? _scope.queryFilter(sourceMeta, filePath) : projectFirst ? {
+  const queryFilter = !recallMode ? _scope.queryFilter(scopeMeta, filePath) : projectFirst ? {
     must: [{ should: [
       { is_empty: { key: 'scope_project_slug' } },
       ...[queryProjectSlug, 'any', 'all', '*'].map(value => ({ key: 'scope_project_slug', match: { value } })),
@@ -242,9 +340,10 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     typeof options?.toolUseId === 'string' && options.toolUseId.trim() &&
     _utils.isCanonicalProjectSlug(sourceMeta.project_slug) && !['*', 'any', 'all', 'unknown'].includes(queryProjectSlug);
   const binding = sampled ? _scope.checkout(sourceMeta) : null;
-  const projectProbe = sampled && process.env.EXPERIENCE_PROJECT_SHADOW === 'v1'
+  const projectProbe = !textOnly && sampled && process.env.EXPERIENCE_PROJECT_SHADOW === 'v1'
     ? probeProject(vector, queryFilter, queryProjectSlug, signal, binding) : null;
   async function dense(i) {
+    if (textOnly) return [];
     const name = COLLECTIONS[i].name;
     const filter = i === 0 ? principlesFilter : queryFilter;
     const primary = _qdrant.searchCollection(name, vector, tkFor(i), signal, filter);
@@ -280,28 +379,39 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   // display score (passiveLexicalDisplayScore ≈ floor+0.10), so the existing
   // scope + confidence + precision gates downstream decide whether they surface,
   // rather than a new threshold. Vector-origin hits are only re-ranked.
-  const passiveHybrid = !recallMode && _config.getPassiveHybrid();
-  if (recallMode || passiveHybrid) {
-    const lexicalLeg = async (i) => {
-      const filter = i === 0 ? principlesFilter : queryFilter;
-      const sparse = await _qdrant.searchCollectionSparse(COLLECTIONS[i].name, query, tkFor(i), signal, filter);
+  const passiveHybrid = !recallMode && (textOnly || _config.getPassiveHybrid());
+  if (textOnly && broad) {
+    t0 = _fusion.hybridFuse([], shared.rows, query, { preranked: true });
+  } else if (recallMode || passiveHybrid) {
+    const lexicalLeg = async (i, legSignal) => {
+      if (textOnly && !recallMode && i !== 2) return { points: [], preranked: true };
+      const normal = i === 0 ? principlesFilter : queryFilter;
+      const filter = textOnly ? { ...normal, must: [...(normal?.must || []),
+        { key: 'scope_project_slug', match: { value: queryProjectSlug } }] } : normal;
+      const eligible = points => textOnly ? points.filter(p =>
+        _scope.strongProjectText(p, queryProjectSlug, query, !recallMode)) : points;
+      const sparse = eligible(await _qdrant.searchCollectionSparse(COLLECTIONS[i].name, query, tkFor(i), legSignal, filter));
       if (sparse.length > 0) return { points: sparse, preranked: true };
-      const lexical = await _qdrant.searchCollectionLexical(COLLECTIONS[i].name, query, tkFor(i), signal, filter);
+      if (legSignal?.aborted) return { points: [], preranked: false };
+      const lexical = eligible(await _qdrant.searchCollectionLexical(COLLECTIONS[i].name, query, tkFor(i), legSignal, filter));
       return { points: lexical, preranked: false };
     };
     const fuseOpts = (preranked) => (passiveHybrid
       ? { preranked, maxLexicalOnly: _config.getPassiveLexicalMaxAdds(), lexicalDisplayScore: _config.getPassiveLexicalDisplayScore() }
       : { preranked });
-    const [l0, l1, l2] = await Promise.all([lexicalLeg(0), lexicalLeg(1), lexicalLeg(2)]);
+    const search = child => Promise.all([0, 1, 2].map(i => lexicalLeg(i, child)));
+    const legs = textOnly ? await boundedLookup(signal, recallMode ? 650 : 400, search, 'lexical') : await search(signal);
+    if (!legs || signal?.aborted) return null;
+    const [l0, l1, l2] = legs;
     t0 = _fusion.hybridFuse(t0, l0.points, query, fuseOpts(l0.preranked));
     t1 = _fusion.hybridFuse(t1, l1.points, query, fuseOpts(l1.preranked));
     t2 = _fusion.hybridFuse(t2, l2.points, query, fuseOpts(l2.preranked));
   }
 
-  const applyScopeFilter = _scope.createFilter(sourceMeta, filePath, recallMode, strictProject,
-    projectFirst ? toolInput.command : null);
-
-  const suppressionContext = { queryProjectSlug, queryDomain, actionKind };
+  const rankStart = Date.now();
+  const applyScopeFilter = _scope.createFilter(scopeMeta, filePath, recallMode, strictProject,
+    projectFirst ? toolInput.command : null,
+    recallMode ? toolInput.command : [filePath, query].join(' '));
 
   // rerank → probationary T2 → prompt precision gate → action relevance gate →
   // noise suppression. A function so shadow mode can run the very same stages
@@ -346,7 +456,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
     // permissive — they are intentionally cross-cutting. See intercept.js
     // filterByActionRelevance for the evidence trail (precision 57% drag).
     if (_intercept.isActionKnownHook(toolName)) {
-      const relMeta = { cwd: sourceMeta.cwd || filePath || '', project_slug: sourceMeta.project_slug };
+      const relMeta = { cwd: sourceMeta.cwd || filePath || '', project_slug: sourceMeta.project_slug, lang: scopeMeta.lang };
       if (observer && logStages) relMeta.onRecovered = observer.count;
       const a1 = _intercept.filterByActionRelevance(q1, COLLECTIONS[1].name, toolName, toolInput, relMeta);
       const a2 = _intercept.filterByActionRelevance(q2, COLLECTIONS[2].name, toolName, toolInput, relMeta);
@@ -469,7 +579,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   } else {
     const primaryOpts = preTool ? { ...fmtOpts, preTool, onCandidate: observer?.onCandidate, onReject: observer?.count } : fmtOpts;
     lines = [r0, r1, r2].flatMap((points, i) => {
-      const formatted = _format.formatPoints(points, primaryOpts);
+      const formatted = _format.formatPoints(points, { ...primaryOpts, lineBudget: budgetFor(i) });
       const kept = _format.applyBudget(formatted, budgetFor(i));
       if (preTool) {
         preTool.formatInput += points.length;
@@ -491,9 +601,9 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
       const shadow = rankAndGate(shadowCtx, false);
       const shadowFmt = { skipSearchScoreGate: false, confidenceCtx: shadowCtx };
       const shadowLines = [
-        ..._format.applyBudget(_format.formatPoints(shadow.r0, shadowFmt), budgetFor(0)),
-        ..._format.applyBudget(_format.formatPoints(shadow.r1, shadowFmt), budgetFor(1)),
-        ..._format.applyBudget(_format.formatPoints(shadow.r2, shadowFmt), budgetFor(2)),
+        ..._format.applyBudget(_format.formatPoints(shadow.r0, { ...shadowFmt, lineBudget: budgetFor(0) }), budgetFor(0)),
+        ..._format.applyBudget(_format.formatPoints(shadow.r1, { ...shadowFmt, lineBudget: budgetFor(1) }), budgetFor(1)),
+        ..._format.applyBudget(_format.formatPoints(shadow.r2, { ...shadowFmt, lineBudget: budgetFor(2) }), budgetFor(2)),
       ];
       const fullIdByShort = new Map();
       for (const p of [...r0, ...r1, ...r2, ...shadow.r0, ...shadow.r1, ...shadow.r2]) fullIdByShort.set(_session.shortPointId(p.id), String(p.id));
@@ -518,7 +628,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   // separately so the analyzer can count what the agent actually saw.
   const graphLineIds = [];
   try {
-    const roots = projectFirst ? lines.map(line => pointByLine.get(line)).filter(Boolean) : [...r0, ...r1, ...r2];
+    const roots = textOnly ? [] : projectFirst ? lines.map(line => pointByLine.get(line)).filter(Boolean) : [...r0, ...r1, ...r2];
     const sharedOnly = projectFirst && roots.some(p => p._sharedPrinciple);
     const allIds = roots.map(p => p.id).filter(Boolean);
     const seenIds = new Set(allIds);
@@ -609,12 +719,17 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
       return { collection: p._collection, id: p.id, solution: exp.solution || null, domain: exp.domain || null, projectSlug: exp._projectSlug || null, scope: exp.scope || null, createdAt: exp.createdAt || null, lastHitAt: exp.lastHitAt || null, hitCount: exp.hitCount || 0, ignoreCount: exp.ignoreCount || 0, superseded };
     } catch { return { collection: p._collection, id: p.id, solution: null }; }
   });
+  if (textOnly && (!surfaced.length || signal?.aborted)) {
+    _activity.activityLog({ op: retrievalMode + '-miss', tool: toolName, ...sourceMeta });
+    return null;
+  }
   for (const p of surfaced) {
-    _hittrack.recordSurface(p._collection, p.id).catch(err => {
+    _hittrack.recordSurface(p._collection, p.id, recallMode).catch(err => {
       _logger.log('warn', 'record_surface_failed', { id: p.id, error: _logger.serializeError(err) });
     });
   }
 
+  const diagnosticsStart = Date.now();
   let projectShadow;
   if (projectProbe) {
     const { status, searchMs, pools } = await projectProbe;
@@ -637,7 +752,12 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
   }
   _activity.activityLog({
     op: 'intercept', stage: 'search_done', tool: toolName, query: query.slice(0, 120),
+    ...(textOnly ? { retrievalMode } : {}),
     ...(projectShadow ? { projectShadow } : {}),
+    ...(!recallMode ? { timingMs: {
+      embed: searchStart - embeddingStart, search: rankStart - searchStart,
+      selection: diagnosticsStart - rankStart, diagnostics: Date.now() - diagnosticsStart,
+    } } : {}),
     ...(observer ? { preToolSample: observer.snapshot(lines, pointByLine) } : {}),
     ...(preTool ? {
       preTool,
@@ -696,6 +816,7 @@ async function interceptWithMeta(toolName, toolInput, signal, meta, options) {
    * }}
    */
   const result = { suggestions, surfacedIds: shownSurfacedMeta, route: routeResult || null, ...(experimentMarker ? { experiment: experimentMarker } : {}) };
+  if (textOnly) result.retrievalMode = retrievalMode;
   if (recallMode && options.collectDisplayOrder) {
     if (confidenceShadow) result.confidenceShadow = confidenceShadow;
     if (confidenceBaseline) result.confidenceBaseline = confidenceBaseline;

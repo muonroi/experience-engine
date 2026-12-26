@@ -504,6 +504,38 @@ describe('Active recall confidence shadow', () => {
     }
   });
 
+  it('keeps specific text matches when a confirmed lexical result also has a moderate vector score', () => {
+    const d = {trigger:'Migrate durable workspace notification settings between installations'};
+    const c = {query:'migrate durable workspace notification settings'};
+    assert.equal(decide({score:0.55},d,c).pass,true);
+    for (const bad of [{ignoreCount:1},{validatedCount:0},{superseded:true},{scope:{project_slug:'foreign'}}]) {
+      assert.equal(decide({score:0.55},{...d,...bad},c).pass,false);
+    }
+    for (const query of ['migrate durable notification','notification notification notification settings',
+      'migrate durable workspace settings instead of migrating invoices payment history']) {
+      assert.equal(decide({score:0.55},d,{query}).pass,false);
+    }
+    assert.equal(decide({score:0.15},d,c).pass,false);
+    assert.equal(decide({score:0.55},d,{...c,recallMode:false}).pass,false);
+  });
+
+  it('preserves active owner recall after a clean T2 to T1 promotion', () => {
+    const p = { _collection: 'experience-behavioral', score: 0.858, payload: {scope_project_slug:'repo-a'} };
+    const d = { tier:1, confidence:0.60, validatedCount:2, hitCount:2, promotedAt:'2026-01-02T00:00:00Z',
+      createdFrom:'session-extractor', provenance:{kind:'seed-support',source:'session-extractor'} };
+    assert.equal(decide(p,d).pass,true);
+    assert.equal(decide(p,d,{recallMode:false}).pass,false);
+    assert.equal(decide(p,d,{project:'foreign'}).pass,false);
+    for (const change of [{tier:2},{promotedAt:null},{promotedAt:'invalid'},{provenance:{}},
+      {createdFrom:'memory-import'}, {validatedCount:1}, {hitCount:1}, {ignoreCount:1}, {unusedCount:1},
+      {superseded:true}, {demoteReason:'narrow-scope'}, {betaEvidence:{neg:1}}, {irrelevantCount:1},
+      {scope:{project_slug:'repo-a',project_exclude:['repo-a']}}]) {
+      assert.equal(decide(p,{...d,...change}).pass,false,JSON.stringify(change));
+    }
+    for (const bad of [{score:0.17},{_graphEdge:'related'},{payload:{}},{_collection:'experience-principles'}])
+      assert.equal(decide({...p,...bad},d).pass,false);
+  });
+
   it('requires two exact meaningful terms for lexical-only results, ignoring synthetic cosine', () => {
     const lex = { _lexicalOnly: true, score: 0.99 };
     assert.equal(decide(lex).pass, true);

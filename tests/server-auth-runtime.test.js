@@ -438,5 +438,31 @@ test('CLI extract preserves session, recognizes compact tool corrections and ign
     assert.equal(rows[0].meta.project_slug, 'bluebird');
     assert.ok(rows[0].lessons.some(e => e.type === 'user_correction'));
     assert.deepEqual(rows[1].lessons, []);
+    const legacy = ['[Tool call]: write_file(path="src/cache.ts", content="old")',
+      '[Tool result from write_file]: done','[User]: Wrong, use the session key instead.',
+      '[Tool call]: write_file(path="src/cache.ts", content="new")'].join('\n\n');
+    const untagged=async projectPath=>{
+      const res=makeJsonResponse();
+      await server.handleExtract(makeJsonRequest({transcript:legacy, projectPath}),res);
+      return res.json();
+    };
+    assert.equal((await untagged('~/projects/bluebird')).accepted,true);
+    assert.equal(rows[2].meta.project_slug,'bluebird');
+    assert.equal(rows[2].meta.sourceKind,'cli-compact');
+    assert.ok(rows[2].lessons.some(e=>e.type==='user_correction'));
+    assert.equal((await untagged('~/AppData/Local/Temp/task-run-test/repo')).reason,'test_workspace');
+    assert.equal(rows.length,3);
+    for (const source of ['tool-artifact','cli-compact-checkpoint','cli-compact']) {
+      const res=makeJsonResponse();
+      await server.handleExtract(makeJsonRequest({transcript:legacy,projectPath:'~/projects/bluebird',meta:{source}}),res);
+      if (source==='cli-compact') {
+        assert.equal(rows.at(-1).meta.sourceKind,source);
+        assert.ok(rows.at(-1).lessons.some(e=>e.type==='user_correction'));
+      } else {
+        assert.equal(res.json().reason,source);
+        assert.equal(rows.length,3);
+      }
+    }
+    assert.equal(rows.length,4);
   } finally { core.extractFromSession = old; }
 });

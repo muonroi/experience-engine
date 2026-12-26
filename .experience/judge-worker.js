@@ -85,9 +85,8 @@ function isDeterministicNoiseReason(reason) {
 
 function applyDeterministicAssessment(verdict, toolOutcome, assessment) {
   if (verdict !== 'UNCLEAR') return verdict;
-  if (assessment?.touched) {
-    return toolOutcome === 'error' ? 'IGNORED' : 'FOLLOWED';
-  }
+  // A successful command and an overlapping path say nothing about compliance.
+  if (assessment?.touched) return 'UNCLEAR';
   if (isDeterministicNoiseReason(assessment?.reason)) {
     return 'IRRELEVANT';
   }
@@ -349,7 +348,7 @@ async function main() {
     let deterministicAssessment = null;
     if (verdict === 'UNCLEAR' && typeof assessHintUsage === 'function') {
       try {
-        deterministicAssessment = assessHintUsage(surface, toolName, parsedToolInput, {});
+        deterministicAssessment = assessHintUsage(surface, toolName, parsedToolInput, data.callerContext || {});
       } catch { /* stay UNCLEAR */ }
     }
     verdict = resolveUnclearFallback(verdict, toolOutcome, deterministicAssessment);
@@ -390,7 +389,7 @@ async function main() {
       }
       // sourceSession: one betaEvidence outcome per (session, point) — a judge
       // verdict must not stack on an explicit verdict for the same session.
-      await recordJudgeFeedback(collection, id, verdict, noiseReason, { sessionId: sourceSession });
+      await recordJudgeFeedback(collection, id, verdict, noiseReason, { sessionId: sourceSession, callerContext: data.callerContext || null });
     } catch {
       // Ignore — feedback failure must not crash worker
     }

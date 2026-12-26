@@ -164,6 +164,7 @@ function logCostCall(kind, provider, source, units, extra = {}) {
 // ============================================================
 
 async function getEmbedding(text, signal, meta = {}) {
+  if (signal?.aborted) return null;
   // Fast path: serve from in-memory LRU cache when available.
   const cached = getCachedEmbedding(text);
   if (cached) return cached;
@@ -188,9 +189,21 @@ async function getEmbedding(text, signal, meta = {}) {
   let vector = await attempt(provider, p.fn, 'general');
   if (vector) { setCachedEmbedding(text, vector); return vector; }
 
-  // Retry once after 500ms backoff
-  await new Promise(r => setTimeout(r, 500));
+  // The caller may already have switched to text search. Never retry on
+  // a cancelled signal, including cancellation during the backoff.
+  if (signal?.aborted) return null;
+  await new Promise(resolve => {
+    const timer = setTimeout(done, 500);
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }
+    signal?.addEventListener('abort', done, { once: true });
+  });
+  if (signal?.aborted) return null;
   vector = await attempt(provider, p.fn, 'general-retry');
+  if (signal?.aborted) return null;
   if (vector) { setCachedEmbedding(text, vector); return vector; }
 
   // Cross-provider Ollama fallback — OPT-IN only (requires ollamaEmbedModel).

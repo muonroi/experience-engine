@@ -141,7 +141,97 @@ function relevant(point, exp, project, query, sharedPrinciple) {
   return shared.length >= 2 && shared.some(w => w.length >= 6);
 }
 
-function createFilter(sourceMeta, filePath, recallMode = false, strictProject = false, projectFirstQuery = null) {
+// Re-evaluate historical contextual votes only for deliberate, corroborated
+// owner queries. Stored counters and broad/passive behavior stay unchanged.
+function contextualMatch(point, exp, project, query) {
+  if (point._lexicalOnly || !(point.score >= 0.65) || !matchesProject(point, project) ||
+      !(exp.validatedCount >= 1) || exp.demoteReason || exp.ignoreCount >= 20 ||
+      !(exp.irrelevantCount >= 3)) return false;
+  const counts = exp.noiseReasonCounts || {};
+  const votes = Object.entries(counts);
+  if (votes.some(([key,n]) => !['wrong_task','wrong_repo','wrong_language'].includes(key) ||
+      !Number.isSafeInteger(n) || n < 0) ||
+      votes.reduce((sum,[,n]) => sum+n, 0) !== exp.irrelevantCount) return false;
+  const words = text => norm(text).match(/[\p{L}\p{N}_]{4,}/gu) || [];
+  const content = new Set([...words(exp.trigger), ...words(exp.solution)]);
+  const omit = new Set(words(project));
+  const shared = [...new Set(words(query))].filter(w => !omit.has(w) && content.has(w));
+  return shared.length >= 2 && shared.some(w => w.length >= 6);
+}
+
+// Remote worktrees have no resolvable .git directory on the brain. Require
+// agreement between the client slug and the layout, never the branch name.
+function worktreeRoot(meta) {
+  const cwd = typeof meta?.cwd === 'string' ? meta.cwd.replace(/\\/g, '/').replace(/\/+$/, '') : '';
+  const project = meta?.project_slug;
+  const match = cwd.match(/\/([^/]+)\/\.claude\/worktrees\/[a-z0-9][a-z0-9._-]*$/i);
+  if (!match || !/^[a-z0-9][a-z0-9._-]+$/.test(project || '') ||
+      ['all', 'any', 'unknown'].includes(project) || match[1].toLowerCase() !== project ||
+      !_utils.isAbsolutePath(cwd) || /\/\/|(?:^|\/)\.{1,2}(?:\/|$)|[$~\x00]/.test(cwd) ||
+      _utils.extractCanonicalProjectSlug(cwd) !== project) return null;
+  return cwd;
+}
+
+// Only equate a Git Bash drive spelling with its exact Windows counterpart.
+// Never fold case for a POSIX tail, resolve traversal or accept a sibling.
+function worktreePath(path, root) {
+  if (typeof path !== 'string' || !root) return null;
+  let value = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (/^[a-z]:\//i.test(root) && /^\/[a-z]\//i.test(value) &&
+      value[1].toLowerCase() === root[0].toLowerCase()) value = root[0] + ':' + value.slice(2);
+  return value;
+}
+
+// A broad lookup without an embedding has no evidence for crossing a
+// project boundary. Restrict it to shared, curated principles with a
+// substantial match in the title as well as the complete lesson.
+const genericWords = new Set('that this from with have when what where which about into should does using these then they your their'.split(' '));
+function sharedTerms(text) {
+  return new Set((norm(text).match(/[\p{L}\p{N}_]{4,}/gu) || [])
+    .filter(w => !genericWords.has(w) && /\p{L}/u.test(w)));
+}
+
+function strongSharedText(point, terms) {
+  if (!point?.id || point._collection !== 'experience-principles') return false;
+  let exp;
+  try { exp = JSON.parse(point.payload.json); } catch { return false; }
+  if (exp?.createdFrom !== 'seed-memory-import' || exp.provenance?.kind !== 'memory-import' ||
+      exp.nodeKind || exp.superseded || exp.demoteReason || !exp.solution ||
+      exp.irrelevantCount >= 3 || !identitiesOf(point, exp).every(tag => globalTags.has(tag))) return false;
+  if (exp.scope != null && (typeof exp.scope !== 'object' || Array.isArray(exp.scope) ||
+      Object.keys(exp.scope).some(k => k !== 'project_slug' && k !== 'projectSlug'))) return false;
+  const title = sharedTerms([norm(exp.trigger), norm(exp.question)].join(' '));
+  const body = sharedTerms(exp.solution);
+  const shared = [...terms].filter(w => title.has(w) || body.has(w));
+  return shared.length >= 3 && shared.length * 2 >= terms.size &&
+    shared.filter(w => title.has(w)).length >= 2 && shared.some(w => w.length >= 5);
+}
+
+// The local text index is allowed to substitute only for a concrete owner.
+function strongProjectText(point, project, query, guidesOnly) {
+  if (!matchesProject(point, project)) return false;
+  const exp = JSON.parse(point.payload.json);
+  if (guidesOnly && (exp.nodeKind !== 'project-guide' ||
+      exp.provenance?.source !== 'memory:project-source')) return false;
+  // A BM25 score is not a cosine. Require two distinct shared words even
+  // in strict mode and confirm all the guide's topic groups before capping.
+  return matchesGuide(point, exp, project, query) &&
+    relevant({ _lexicalOnly: true }, exp, project, query, false);
+}
+
+// A project name by itself or a generic keyword is not topical evidence.
+function matchesGuide(point, exp, project, query) {
+  if (exp?.nodeKind !== 'project-guide') return true;
+  if (!project || globalTags.has(project) || project === 'unknown' ||
+      !matchesProject(point, project) || exp.scope?.project_slug !== project) return false;
+  const groups = exp.scope.topicGroups;
+  if (!Array.isArray(groups) || groups.length < 2 || groups.length > 6) return false;
+  const tokens = new Set(norm(query).match(/[\p{L}\p{N}_]+/gu) || []);
+  return groups.every(group => Array.isArray(group) && group.length <= 24 &&
+    group.some(word => typeof word === 'string' && word.length >= 3 && tokens.has(word)));
+}
+
+function createFilter(sourceMeta, filePath, recallMode = false, strictProject = false, projectFirstQuery = null, actionQuery = projectFirstQuery) {
   const now = Date.now();
   const binding = recallMode ? null : checkout(sourceMeta);
   // Collections whose seeds are language/framework-specific. For these we
@@ -193,6 +283,7 @@ function createFilter(sourceMeta, filePath, recallMode = false, strictProject = 
       return points.filter(p => {
         try {
           const exp = JSON.parse(p.payload?.json || '{}');
+          if (!matchesGuide(p, exp, callerProjectSlug, actionQuery)) return false;
           const tags = identitiesOf(p, exp);
           if (muted(exp, callerProjectSlug, tags, now)) return false;
           if (strictProject || projectFirstQuery !== null) {
@@ -204,6 +295,7 @@ function createFilter(sourceMeta, filePath, recallMode = false, strictProject = 
             if (!strictProject) {
               if (!relevant(p, exp, callerProjectSlug, projectFirstQuery, shared)) return false;
               p._sharedPrinciple = shared;
+              p._contextualMatch = local && contextualMatch(p, exp, callerProjectSlug, projectFirstQuery);
             }
           }
           if (Array.isArray(exp.scope?.lang_exclude) && callerLang) {
@@ -223,6 +315,8 @@ function createFilter(sourceMeta, filePath, recallMode = false, strictProject = 
         }
       });
     }
+    const root = worktreeRoot(sourceMeta);
+    const localDirectory = root && worktreePath(filePath, root) === root;
     function fileMatchesLang(scopeLang) {
       if (!scopeLang) return true;
       // Comma-joined seeds (legacy data) → match if ANY token matches.
@@ -235,7 +329,8 @@ function createFilter(sourceMeta, filePath, recallMode = false, strictProject = 
       // Caller-supplied lang takes precedence when no file extension is
       // available (Bash/UserPromptSubmit hooks). Direct string compare —
       // both sides already aliased.
-      if (!filePath && callerLangNorm) {
+      const dir = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+      if (callerLangNorm && (!filePath || localDirectory || (sourceMeta.cwd && dir(filePath) === dir(sourceMeta.cwd)))) {
         const JS_FAM = new Set(["javascript", "typescript"]);
         if (JS_FAM.has(sl) && JS_FAM.has(callerLangNorm)) return true;
         return sl === callerLangNorm;
@@ -258,6 +353,7 @@ function createFilter(sourceMeta, filePath, recallMode = false, strictProject = 
     return points.filter(p => {
       try {
         const exp = JSON.parse(p.payload?.json || '{}');
+        if (!matchesGuide(p, exp, callerProjectSlug, actionQuery)) return reject('guideTopic');
         // Framework gate (opt-in): when caller asserts a framework AND the hint is tagged
         // to a different specific framework, drop. 'any' / undefined on the hint passes.
         if (callerFramework && exp.scope?.framework) {
@@ -308,4 +404,5 @@ function createFilter(sourceMeta, filePath, recallMode = false, strictProject = 
   return applyScopeFilter;
 }
 
-module.exports = { matchesProject, queryFilter, createFilter, checkout, checkoutPoint };
+module.exports = { worktreeRoot, worktreePath, matchesProject, queryFilter, createFilter, checkout, checkoutPoint,
+  strongProjectText, sharedTerms, strongSharedText };

@@ -326,6 +326,7 @@ async function handleRecall(req, res) {
     AbortSignal.timeout(fast ? 4000 : 8000),
     meta,
     { recallMode: true, fast, strictProject, projectFirst: body.project_first !== false, collectDisplayOrder: true,
+      allowSharedText: true,
       serveConfidenceV1: process.env.EXPERIENCE_ACTIVE_RECALL_CONFIDENCE === 'v1' }
   );
   const retrievalMs = Math.round(performance.now() - started);
@@ -337,6 +338,7 @@ async function handleRecall(req, res) {
   activityLog({
     ...buildRecallEvent(query, meta, entries),
     strictProject, retrievalMs,
+    ...(result?.retrievalMode ? { retrievalMode: result.retrievalMode } : {}),
     recallStatus: !result ? 'unavailable' : Array.isArray(displayedPrimary) ? 'completed' : 'skipped',
     ...(Array.isArray(displayedPrimary) ? { displayedPrimary } : {}),
     ...(result?.confidenceShadow ? { confidenceShadow: result.confidenceShadow } : {}),

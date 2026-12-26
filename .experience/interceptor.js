@@ -576,12 +576,14 @@ process.stdin.on('end', async () => {
       try {
         const tmpDir = path.join(os.homedir(), '.experience', 'tmp');
         fs.mkdirSync(tmpDir, { recursive: true });
+        const owner = _loadInstalled('src/tool-outcome.js');
+        const name = owner?.suggestionName?.(sourceMeta, data.cwd, tool, toolInput, data.tool_use_id || data.toolUseId);
         const state = { ts: new Date().toISOString(), tool, surfacedIds };
-        fs.writeFileSync(path.join(tmpDir, 'last-suggestions.json'), JSON.stringify(state, null, 2), 'utf8');
-        activityLog({
+        if (name) owner.saveSuggestion(tmpDir, name, state);
+        if (name) activityLog({
           stage: 'state_written',
           tool,
-          stateFile: 'last-suggestions.json',
+          stateFile: name,
           surfacedCount: surfacedIds.length,
           surfaced: surfacedIds.slice(0, 8).map(s => ({ collection: s.collection, pointId: String(s.id || '').slice(0, 8) })),
           ...sourceMeta

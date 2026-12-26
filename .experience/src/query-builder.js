@@ -147,7 +147,7 @@ const INTENT_EXTRACTORS = {
     if (/\bSignalR\b|\bHub\b/i.test(content)) kw.push('real-time communication');
     if (/\bHangfire\b|\bBackgroundJob\b/i.test(content)) kw.push('background job');
     if (/\bFluentValidation\b|\bAbstractValidator\b/i.test(content)) kw.push('input validation');
-    if (/\bAutoMapper\b|\bProfile\b/i.test(content)) kw.push('object mapping');
+    if (/\bAutoMapper\b|:\s*Profile\b|\bCreateMap\s*</.test(content)) kw.push('object mapping');
     if (/\bxunit\b|\bFact\b|\bTheory\b/i.test(content)) kw.push('unit testing');
     return kw;
   },
@@ -172,7 +172,7 @@ const INTENT_EXTRACTORS = {
     if (/\bsed\b|\bawk\b|\bgrep\b/i.test(content)) kw.push('text processing');
     if (/\bmkdir\b|\bcp\b|\bmv\b|\brm\b/i.test(content)) kw.push("file system operations");
     if (/\b(rm|cp|mv)\b/i.test(content) && /-\w*f\b|--force\b/i.test(content)) kw.push("force flag handling missing files");
-    if (/\bsystemctl\b|\bservice\b/i.test(content)) kw.push('service management');
+    if (/\bsystemctl\b|(?:^|[\s;&|])service\s+[\w@.-]+\s+(?:start|stop|restart|reload|status)\b/i.test(content)) kw.push('service management');
     // Test runners
     if (/\bvitest\b|\bjest\b|\bmocha\b|\bpytest\b/i.test(content)) kw.push('running tests');
     if (/\bdotnet\s+test\b/i.test(content)) kw.push('running tests');
@@ -213,13 +213,26 @@ const LANG_TO_EXTRACTOR = {
   'Python':           'python',
 };
 
+// Keep measurement terms when another intent would otherwise replace the
+// whole action. Emit only fixed vocabulary, never surrounding code or flags.
+function measurementTerms(scan) {
+  const words = scan.match(/\b(?:allocations?|benchmark(?:ing|s)?|profil(?:e|ing)|latency|peak|rss|memory|gc|workloads?|throughput)\b/gi);
+  if (!words) return [];
+  const terms = [...new Set(words.map(w => w.toLowerCase()))];
+  return terms.length >= 2 && terms.some(w => /^(?:allocations?|rss|benchmark\w*|profiling|latency|throughput)$/.test(w))
+    ? terms.slice(0, 8) : [];
+}
+
 function extractIntentKeywords(content, lang) {
   if (!content || typeof content !== 'string') return [];
   const key = LANG_TO_EXTRACTOR[lang];
   if (!key || !INTENT_EXTRACTORS[key]) return [];
   const scan = content.length > 4000 ? content.slice(0, 4000) : content;
   try {
-    return INTENT_EXTRACTORS[key](scan).slice(0, 6);
+    const intents = INTENT_EXTRACTORS[key](scan).slice(0, 6);
+    const terms = measurementTerms(scan);
+    if (terms.length) intents.push(terms.join(' '));
+    return intents;
   } catch { return []; }
 }
 

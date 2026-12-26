@@ -92,7 +92,7 @@ describe('unused hint reconciliation', () => {
     try { fs.unlinkSync(path.join(STORE_DIR, `${coll}.json`)); } catch {}
   });
 
-  it('increments unusedCount after three repeated no-touch actions', async () => {
+  it('records a scoped mismatch after three docs edits unrelated to a code hint', async () => {
     const docsEdit = { file_path: '/mnt/d/sources/Core/experience-engine/README.md' };
 
     let result = await reconcilePendingHints([surface], 'Edit', docsEdit, { cwd: '/mnt/d/sources/Core/experience-engine' });
@@ -108,7 +108,11 @@ describe('unused hint reconciliation', () => {
     assert.strictEqual(result.implicitUnused.length, 1, 'third no-touch should emit implicit unused');
 
     const stored = JSON.parse(readTestStore(coll)[0].payload.json);
-    assert.strictEqual(stored.unusedCount, 1, 'unusedCount should increment in storage');
+    const reason = result.implicitUnused[0].reason;
+    assert.ok(['wrong_task', 'wrong_language'].includes(reason), reason);
+    assert.deepStrictEqual(stored.scopeNoiseCounts, { [reason]: 1 });
+    assert.strictEqual(stored.unusedCount, 0, 'unrelated edits must not penalize the lesson globally');
+    assert.strictEqual(stored.irrelevantCount ?? 0, 0);
   });
 
   it('clears pending hint on later relevant touch', async () => {
@@ -117,8 +121,9 @@ describe('unused hint reconciliation', () => {
     assert.strictEqual(result.touched.length, 1, 'relevant edit should clear pending hint');
     const stored = JSON.parse(readTestStore(coll)[0].payload.json);
     assert.strictEqual(stored.unusedCount, 0, 'touch should not increment unusedCount');
-    assert.strictEqual(stored.hitCount, 1, 'touch should count as validated usage');
-    assert.strictEqual(stored.validatedCount, 1, 'validatedCount should increment on touch');
+    assert.strictEqual(stored.hitCount, 0, 'language match alone cannot validate a lesson');
+    assert.strictEqual(stored.validatedCount ?? 0, 0);
+    assert.strictEqual(stored.betaEvidence, undefined);
   });
 });
 
